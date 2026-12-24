@@ -1,0 +1,6 @@
+/* Optional font family names; no binaries bundled. System fallbacks are always available. */
+:root {
+  --bb-font-display: "Barlow Condensed", "Arial Narrow", Impact, sans-serif;
+  --bb-font-numeric: "Roboto Mono", ui-monospace, SFMono-Regular, Consolas, monospace;
+  --bb-font-interface: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
