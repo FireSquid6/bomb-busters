@@ -1,5 +1,5 @@
 import type { RoomAction, ServerEvent, SessionView, LobbySummary } from "../server/protocol";
-import { Snapshots, buildCommand, escape as e, freshDraft } from "./model";
+import { Snapshots, buildCommand, escape as e, freshDraft, remainingTime } from "./model";
 import { board, directory, lobby, rules } from "./view";
 
 const root = document.querySelector<HTMLElement>("#app")!;
@@ -15,6 +15,19 @@ let connection = "Connecting…";
 let socket: WebSocket | undefined;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 let directoryRequest = 0;
+let countdownTimer: { deadline: number; serverNow: number } | undefined;
+let countdownObserved = 0;
+function updateCountdown(): void {
+  const game = snapshots.room?.game;
+  const timer = game?.missionRules?.timer;
+  if (timer !== countdownTimer) { countdownTimer = timer; countdownObserved = performance.now(); }
+  const element = document.getElementById("countdown");
+  if (!element || !timer) return;
+  const text = remainingTime(timer, performance.now() - countdownObserved);
+  if (element.textContent !== text) element.textContent = text;
+}
+// Update only the clock text: never reset a draft, move focus, or decide a loss locally.
+setInterval(updateCountdown, 250);
 
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(path, { method: body === undefined ? "GET" : "POST", credentials: "same-origin", headers: body === undefined ? {} : { "Content-Type": "application/json" }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
@@ -29,7 +42,8 @@ function render(): void {
   const nameSelection = focusId === "name" ? [focus?.selectionStart, focus?.selectionEnd] : undefined;
   const scrollPositions = new Map(Array.from(root.querySelectorAll<HTMLElement>("[data-scroll]")).map(element => [element.dataset.scroll, { left: element.scrollLeft, top: element.scrollTop }]));
   const openDetails = new Map(Array.from(root.querySelectorAll<HTMLDetailsElement>("details[id]")).map(details => [details.id, details.open]));
-  root.innerHTML = `<header><img src="/assets/branding/logo.svg" alt="Bomb Busters"><div><span class="connection" role="status">${e(connection)}</span>${registered ? `<span>${e(name)}</span>` : ""}</div></header><main><div id="error" role="alert" tabindex="-1">${e(error)}</div>${registered ? `<details id="profile-details" class="identity"><summary>Display name</summary><form id="identity"><label>Name <input id="name" name="name" maxlength="32" required value="${e(nameDraft ?? name)}" autocomplete="nickname"></label><button>Save name</button></form></details>` : `<section class="paper welcome"><h1>Welcome to training</h1><p>A cooperative deduction table for 2–5 players. Your own wires are private; teammates see only clues and cuts.</p><form id="identity"><label>Display name <input id="name" name="name" maxlength="32" required value="${e(nameDraft ?? "")}" autocomplete="nickname"></label><button>Take a seat</button></form></section>`}${registered ? snapshots.room ? snapshots.room.game ? board(snapshots.room,draft) : lobby(snapshots.room) : directory(rooms) : ""}${rules}</main><footer>Private / trusted-LAN playtest · Missions 1–8 · No audio</footer>`;
+  root.innerHTML = `<header><img src="/assets/branding/logo.svg" alt="Bomb Busters"><div><span class="connection" role="status">${e(connection)}</span>${registered ? `<span>${e(name)}</span>` : ""}</div></header><main><div id="error" role="alert" tabindex="-1">${e(error)}</div>${registered ? `<details id="profile-details" class="identity"><summary>Display name</summary><form id="identity"><label>Name <input id="name" name="name" maxlength="32" required value="${e(nameDraft ?? name)}" autocomplete="nickname"></label><button>Save name</button></form></details>` : `<section class="paper welcome"><h1>Welcome to Bomb Busters</h1><p>A cooperative deduction table for 2–5 players. Your own wires are private; teammates see only clues and cuts.</p><form id="identity"><label>Display name <input id="name" name="name" maxlength="32" required value="${e(nameDraft ?? "")}" autocomplete="nickname"></label><button>Take a seat</button></form></section>`}${registered ? snapshots.room ? snapshots.room.game ? board(snapshots.room,draft) : lobby(snapshots.room) : directory(rooms) : ""}${rules}</main><footer>Private / trusted-LAN playtest · Missions 1–19 · No audio</footer>`;
+  updateCountdown();
   root.querySelectorAll<HTMLDetailsElement>("details[id]").forEach(details => { if (openDetails.has(details.id)) details.open = openDetails.get(details.id)!; });
   root.querySelectorAll<HTMLElement>("[data-scroll]").forEach(element => { const position = scrollPositions.get(element.dataset.scroll); element.scrollLeft = position?.left ?? 0; element.scrollTop = position?.top ?? 0; });
   if (busy) root.querySelectorAll<HTMLButtonElement | HTMLInputElement | HTMLSelectElement>("button,input,select").forEach(control => { control.disabled = true; });
@@ -40,7 +54,7 @@ function render(): void {
 function accept(view: SessionView, observed: number, enter = false): void {
   name = view.name;
   registered = true;
-  if (enter && view.room ? snapshots.enter(view.room) : snapshots.accept(view.room,observed)) draft = freshDraft();
+  if (enter && view.room ? snapshots.enter(view.room) : snapshots.accept(view.room,observed)) draft = freshDraft(snapshots.room?.game);
 }
 async function listRooms(): Promise<void> {
   const request = ++directoryRequest;
@@ -58,7 +72,7 @@ function connect(): void {
     if (socket !== current) return;
     try {
       const message = JSON.parse(event.data) as ServerEvent;
-      if (message.type === "room" && snapshots.accept(message.room)) { draft = freshDraft(); render(); }
+      if (message.type === "room" && snapshots.accept(message.room)) { draft = freshDraft(snapshots.room?.game); render(); }
     } catch { error = "Could not read a live update. Refresh to recover your seat."; render(); }
   };
   current.onclose = () => {
@@ -99,7 +113,7 @@ async function run(work: () => Promise<void>): Promise<void> {
     const message = (cause as Error).message;
     if (message === "conflict") {
       await recover();
-      draft = freshDraft();
+      draft = freshDraft(snapshots.room?.game);
       error = "The table changed. Review the latest state and select your action again; nothing was replayed.";
     } else if (message === "invalid-request") error = "Action not legal. Check the turn, tile ownership, declarations and available equipment. Nothing was consumed.";
     else if (message === "unauthorized") { await recover(); error = "Seat unavailable. Register again if the server restarted."; }
@@ -142,9 +156,14 @@ root.addEventListener("click",event => {
     draft.selected = draft.selected.includes(wireId) ? draft.selected.filter(id => id !== wireId) : [...draft.selected, wireId];
     render(); return;
   }
+  if (button.dataset.command || button.dataset.nominee) {
+    const command = button.dataset.nominee ? { type: "nominate" as const, playerId: button.dataset.nominee } : { type: button.dataset.command as "claimTurn" | "radarDraw" | "revealRed" };
+    void run(() => action({ type: "command", command }));
+    return;
+  }
   if (button.dataset.card) {
     const card = Number(button.dataset.card);
-    draft = freshDraft();
+    draft = freshDraft(snapshots.room?.game);
     if ([3,5,10].includes(card)) {
       draft.detector = card === 3 ? "triple" : card === 5 ? "super" : "";
       draft.ray = card === 10;
@@ -175,6 +194,10 @@ root.addEventListener("change",event => {
   if (input.dataset.player) {
     draft.players = input.checked ? [...draft.players,input.dataset.player] : draft.players.filter(id => id !== input.dataset.player);
   } else if (["mode","detector"].includes(input.id)) { draft = { ...draft, [input.id]: input.value, selected: [], players: [] }; }
+  else if (input.id === "fakeValue0" || input.id === "fakeValue1") {
+    draft.fakeValues = [...draft.fakeValues];
+    draft.fakeValues[input.id === "fakeValue0" ? 0 : 1] = Number(input.value);
+  }
   else if (["key","secondKey"].includes(input.id)) draft = { ...draft,[input.id]: input.value === "yellow" ? "yellow" : Number(input.value) };
   else if (input.id === "card") draft = { ...draft, card: Number(input.value), selected: [], players: [] };
   else if (["ray","stabilizer"].includes(input.id)) draft = { ...draft,[input.id]: input.checked };

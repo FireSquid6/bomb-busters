@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { seededRandom } from "../game";
+import { missionCatalog } from "../game/mission-catalog";
 import type { RoomView, SessionView, ServerEvent } from "./protocol";
 import { startServer } from "./server";
 
@@ -64,6 +65,44 @@ function subscription(browser: Browser) {
   };
 }
 
+class Clock {
+  time = 1_700_000_000_000;
+  jobs: { due: number; active: boolean; callback: () => void }[] = [];
+  now = () => this.time;
+  schedule = (callback: () => void, delay: number) => {
+    const job = { due: this.time + delay, active: true, callback };
+    this.jobs.push(job);
+    return () => { job.active = false; };
+  };
+  get pending() { return this.jobs.filter(job => job.active); }
+  flush() {
+    for (let count = 0; count < 100; count++) {
+      const job = this.pending.find(job => job.due <= this.time);
+      if (!job) return;
+      job.active = false;
+      job.callback();
+    }
+    throw new Error("Timer scheduler did not settle");
+  }
+}
+
+async function startTimed(host: Browser, guest: Browser, mission = 10) {
+  expect((await host.action({ type: "mission", mission })).status).toBe(200);
+  expect((await host.action({ type: "start" })).status).toBe(200);
+  await completeClues(host, guest);
+  return host.room();
+}
+async function completeClues(host: Browser, guest: Browser) {
+  for (let count = 0; count < 2; count++) {
+    const views = await Promise.all([host.room(), guest.room()]);
+    if (views[0]!.game!.phase !== "initialClues") return;
+    const index = views.findIndex(room => room.seatId === room.game!.activePlayerId);
+    const room = views[index]!;
+    const wire = room.game!.stands.filter(stand => stand.ownerId === room.seatId).flatMap(stand => stand.wires).find(wire => wire.face?.color === "blue")!;
+    expect((await [host, guest][index]!.action({ type: "command", command: { type: "clue", wireId: wire.id } }, room)).status).toBe(200);
+  }
+}
+
 async function finishTraining(host: Browser, guest: Browser) {
   const clients = [host, guest];
   for (let step = 0; step < 100; step++) {
@@ -89,6 +128,152 @@ async function finishTraining(host: Browser, guest: Browser) {
   }
   throw new Error("Training solver exhausted bounded steps");
 }
+
+describe("authoritative timers", () => {
+  test("catalog missions are selectable and startable", async () => {
+    const { host } = await pair();
+    for (const entry of missionCatalog) {
+      expect((await host.action({ type: "mission", mission: entry.id })).status).toBe(200);
+      expect((await host.action({ type: "start" })).status).toBe(200);
+      expect((await host.room()).game!.mission).toBe(entry.id);
+      expect((await host.action({ type: "reset" })).status).toBe(200);
+    }
+  });
+
+  test("timeout broadcasts without requests, then retry arms a fresh timer", async () => {
+    const clock = new Clock();
+    const { host, guest } = await pair(setup(clock));
+    const stream = subscription(guest); await stream.next();
+    const before = await startTimed(host, guest);
+    const timer = before.game!.missionRules!.timer!;
+    expect(timer.serverNow).toBe(clock.time);
+    expect(clock.pending.map(job => job.due)).toEqual([timer.deadline]);
+    clock.time = timer.deadline;
+    clock.flush();
+    const expired = await stream.next(room => room.game?.phase === "lost");
+    expect(expired.game!.outcome).toBe("timeout");
+    expect(expired.revision).toBe(before.revision + 1);
+    expect(expired.game!.revision).toBe(before.game!.revision + 1);
+    expect(clock.pending).toHaveLength(0);
+    expect((await host.action({ type: "retry" })).status).toBe(200);
+    await completeClues(host, guest);
+    const retry = await host.room();
+    expect(retry.attempt).toBe(before.attempt + 1);
+    expect(retry.game!.captainId).not.toBe(before.game!.captainId);
+    expect(retry.game!.missionRules!.timer!.deadline).toBeGreaterThan(timer.deadline);
+    expect(clock.pending).toHaveLength(1);
+  });
+
+  test("overdue commands and reset reject stale revisions before mutation, even with a queued timer", async () => {
+    const clock = new Clock();
+    const { host, guest } = await pair(setup(clock));
+    const before = await startTimed(host, guest);
+    clock.time = before.game!.missionRules!.timer!.deadline;
+    // Deliberately do not dispatch the scheduled callback: HTTP must enforce expiry too.
+    expect((await host.action({ type: "command", command: { type: "claimTurn" } }, before)).status).toBe(409);
+    expect((await host.action({ type: "reset" }, before)).status).toBe(409);
+    const expired = await host.room();
+    expect(expired.game!.phase).toBe("lost");
+    expect(expired.revision).toBe(before.revision + 1);
+    expect(clock.pending).toHaveLength(0);
+    clock.flush();
+    expect(await host.room()).toEqual(expired);
+  });
+
+  test("setup and unrelated updates never restart a running timer", async () => {
+    const clock = new Clock();
+    const { host, guest } = await pair(setup(clock));
+    await host.action({ type: "mission", mission: 10 });
+    await host.action({ type: "start" });
+    const setupJobs = [...clock.pending];
+    clock.time += 1000;
+    await completeClues(host, guest);
+    const before = await host.room();
+    const job = clock.pending[0]!;
+    expect(job).toBeDefined();
+    if (setupJobs.length) expect(clock.pending).toEqual(setupJobs);
+    clock.time += 1000;
+    await host.register("Renamed Captain");
+    await guest.room();
+    expect(clock.pending).toEqual([job]);
+    const after = await host.room();
+    expect(after.game!.missionRules!.timer!.deadline).toBe(before.game!.missionRules!.timer!.deadline);
+    expect(after.game!.missionRules!.timer!.serverNow).toBe(clock.time);
+  });
+
+  test("mission 19 schedules its jump before expiry and broadcasts both transitions", async () => {
+    const clock = new Clock();
+    const { host, guest } = await pair(setup(clock));
+    const stream = subscription(host); await stream.next();
+    const before = await startTimed(host, guest, 19);
+    const deadline = before.game!.missionRules!.timer!.deadline;
+    const jump = clock.pending[0]!;
+    expect(jump.due).toBeLessThan(deadline);
+    clock.time = jump.due;
+    clock.flush();
+    const jumped = await stream.next(room => room.revision > before.revision);
+    expect(jumped.game!.phase).toBe("playing");
+    const nextDeadline = jumped.game!.missionRules!.timer!.deadline;
+    expect(nextDeadline).toBeLessThan(deadline);
+    expect(clock.pending.map(job => job.due)).toEqual([nextDeadline]);
+    clock.time = nextDeadline;
+    clock.flush();
+    const expired = await stream.next(room => room.game?.phase === "lost");
+    expect(expired.game!.outcome).toBe("timeout");
+    expect(clock.pending).toHaveLength(0);
+  });
+
+  test("an early scheduler callback rearms without changing the game", async () => {
+    const clock = new Clock();
+    const { host, guest } = await pair(setup(clock));
+    const before = await startTimed(host, guest);
+    const early = clock.pending[0]!;
+    early.active = false;
+    early.callback();
+    expect(await host.room()).toEqual(before);
+    expect(clock.pending.map(job => job.due)).toEqual([early.due]);
+    clock.time = early.due;
+    clock.flush();
+    expect((await host.room()).game!.phase).toBe("lost");
+  });
+
+  test("reset cancels old callbacks, including after a new attempt starts", async () => {
+    const clock = new Clock();
+    const { host, guest } = await pair(setup(clock));
+    await startTimed(host, guest);
+    const oldJob = clock.pending[0]!;
+    expect((await host.action({ type: "reset" })).status).toBe(200);
+    expect(clock.pending).toHaveLength(0);
+    oldJob.callback();
+    expect((await host.room()).game).toBeNull();
+    clock.time += 1000;
+    expect((await host.action({ type: "start" })).status).toBe(200);
+    await completeClues(host, guest);
+    const restarted = await host.room();
+    oldJob.callback();
+    expect(await host.room()).toEqual(restarted);
+    expect(clock.pending).toHaveLength(1);
+  });
+
+  test("idle removal and server shutdown cancel scheduled callbacks", async () => {
+    const clock = new Clock();
+    const { host, guest, server } = await pair(setup({ now: clock.now, schedule: clock.schedule, idleMs: 100 }));
+    await startTimed(host, guest);
+    const oldJob = clock.pending[0]!;
+    clock.time += 100;
+    expect((await host.state()).room).toBeNull();
+    expect(clock.pending).toHaveLength(0);
+    oldJob.callback();
+    await host.request("/api/rooms", {});
+    const room = await host.room();
+    await guest.request(`/api/rooms/${room.id}/join`, {});
+    await startTimed(host, guest);
+    expect(clock.pending).toHaveLength(1);
+    await server.stop(true);
+    expect(clock.pending).toHaveLength(0);
+    servers.splice(servers.indexOf(server), 1);
+  });
+});
 
 describe("authoritative multiplayer", () => {
   test("directory, capacity, host permissions, leave and transfer", async () => {
@@ -119,7 +304,7 @@ describe("authoritative multiplayer", () => {
     const old = await host.room();
     expect((await outsider.action({ type: "start" }, old)).status).toBe(403);
     expect((await host.action({ type: "start", seatId: old.seatId })).status).toBe(400);
-    expect((await host.action({ type: "mission", mission: 9 })).status).toBe(400);
+    expect((await host.action({ type: "mission", mission: Math.max(...missionCatalog.map(entry => entry.id)) + 1 })).status).toBe(400);
     expect((await host.action({ type: "start" })).status).toBe(200);
     expect((await host.action({ type: "reset" }, old)).status).toBe(409);
     const before = await host.room();

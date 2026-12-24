@@ -13,7 +13,11 @@ export function parseCommand(input: unknown): Command | null {
   let valid = false;
   switch (data.type) {
     case "clue": case "choose": valid = shape(["type", "wireId"]) && text(data.wireId); break;
-    case "revealRed": valid = shape(["type"]); break;
+    case "revealRed": case "claimTurn": case "radarDraw": valid = shape(["type"]); break;
+    case "nominate": valid = shape(["type", "playerId"]) && text(data.playerId); break;
+    case "tripleRed": valid = shape(["type", "wireIds"]) && list(data.wireIds, text, 3, 3); break;
+    case "fakeClues": valid = shape(["type", "wireIds", "values"]) && list(data.wireIds, text, 2, 2)
+      && Array.isArray(data.values) && data.values.length === 2 && Array.from(data.values).every(blue); break;
     case "solo": valid = shape(["type", "key"]) && key(data.key); break;
     case "dual":
       valid = shape(["type", "keys", "targets"], ["detector", "ray", "stabilizer"])
@@ -26,7 +30,7 @@ export function parseCommand(input: unknown): Command | null {
         case 1: case 12: valid = shape(["type", "card", "wireIds"]) && list(data.wireIds, text, 2, 2); break;
         case 2: valid = shape(["type", "card", "wireId", "teammateId"]) && text(data.wireId) && text(data.teammateId); break;
         case 4: valid = shape(["type", "card", "wireId"]) && text(data.wireId); break;
-        case 6: case 9: valid = shape(["type", "card"]); break;
+        case 6: case 9: case 13: valid = shape(["type", "card"]); break;
         case 7: valid = shape(["type", "card", "playerIds"]) && list(data.playerIds, text, 1, 2); break;
         case 8: valid = shape(["type", "card", "value"]) && blue(data.value); break;
         case 11: valid = shape(["type", "card", "playerId"]) && text(data.playerId); break;

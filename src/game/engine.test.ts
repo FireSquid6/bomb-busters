@@ -105,7 +105,7 @@ describe("mission setup matrix", () => {
     for (const value of [NaN, Infinity, -0.1, 1]) expect(() => createGame({ ...settings, random: () => value })).toThrow();
   });
   test("invalid setups and retry reset", () => {
-    expect(() => createGame({ mission: 9, playerIds: ["a", "b"], seed: 1 })).toThrow();
+    expect(() => createGame({ mission: 20, playerIds: ["a", "b"], seed: 1 })).toThrow();
     expect(() => createGame({ mission: 1, playerIds: ["a", "a"], seed: 1 })).toThrow();
     expect(() => createGame({ mission: 1, playerIds: ["a", "b"], seed: 1, captainId: "x" })).toThrow();
     const state = fixture([[1], [2]]);
@@ -422,7 +422,7 @@ describe("all twelve numbered equipment cards", () => {
 
 describe("untrusted commands and redaction", () => {
   test("strict JSON shapes, unknown values and stale revisions", () => {
-    const bad: unknown[] = [null, [], 1, "solo", {}, { type: "solo", key: "red" }, { type: "solo", key: 1.5 }, { type: "solo", key: 13 }, { type: "solo", key: 1, actorId: "p2" }, { type: "equipment", card: 13 }, { type: "equipment", card: 7, playerIds: [] }, { type: "dual", keys: [1], targets: [] }, { type: "dual", keys: [1], targets: ["a","a"] }, { type: "dual", keys: [1], targets: ["a"], ray: "yes" }, { type: "equipment", card: 8, value: NaN }];
+    const bad: unknown[] = [null, [], 1, "solo", {}, { type: "solo", key: "red" }, { type: "solo", key: 1.5 }, { type: "solo", key: 13 }, { type: "solo", key: 1, actorId: "p2" }, { type: "equipment", card: 14 }, { type: "equipment", card: 7, playerIds: [] }, { type: "dual", keys: [1], targets: [] }, { type: "dual", keys: [1], targets: ["a","a"] }, { type: "dual", keys: [1], targets: ["a"], ray: "yes" }, { type: "equipment", card: 8, value: NaN }];
     const state = fixture([[1],[2]]);
     for (const input of bad) { expect(parseCommand(input)).toBeNull(); rejected(state, "p1", input); }
     expect(applyCommand(state, "p1", { type: "equipment", card: 6 }, -1)).toEqual({ ok: false, error: "invalid-command" });

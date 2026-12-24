@@ -1,19 +1,10 @@
+import { missionRules, startPlay } from "./missions";
+import { shuffle } from "./rules-core";
 import type { GameState, MissionConfig, RulesOptions, Wire } from "./types";
 
 export function missionConfig(mission: number, playerCount: number): MissionConfig {
-  if (!Number.isInteger(mission) || mission < 1 || mission > 8 || !Number.isInteger(playerCount) || playerCount < 2 || playerCount > 5) {
-    throw new Error("Invalid setup");
-  }
-  const two = playerCount === 2;
-  const blueMax = mission === 1 ? 6 : mission === 2 ? 8 : mission === 3 ? 10 : 12;
-  const redCount = mission < 3 ? 0 : (mission === 5 || mission === 6) && two ? 2 : 1;
-  const yellowCount = mission === 2 ? 2 : mission === 4 ? (two ? 4 : 2) : mission === 5 ? 2 : mission === 6 ? 4 : mission === 8 ? (two ? 4 : 2) : 0;
-  return {
-    mission, blueMax,
-    red: { included: redCount, candidates: mission >= 7 ? (two ? 3 : 2) : redCount, pool: mission === 3 ? 9 : 11 },
-    yellow: { included: yellowCount, candidates: mission === 5 || (mission === 8 && !two) ? 3 : yellowCount, pool: mission === 2 ? 7 : 11 },
-    equipmentPool: mission < 3 ? [] : Array.from({ length: mission === 3 ? 10 : 12 }, (_, index) => index + 1),
-  };
+  if (!Number.isInteger(playerCount) || playerCount < 2 || playerCount > 5) throw new Error("Invalid setup");
+  return { mission, ...missionRules(mission).config(playerCount) };
 }
 
 /** Deterministic PRNG for reproducible attempts; not for credentials or seat tokens. */
@@ -27,15 +18,6 @@ export function seededRandom(seed: number): () => number {
   };
 }
 
-function shuffle<T>(items: T[], random: () => number): T[] {
-  const result = [...items];
-  for (let index = result.length - 1; index > 0; index--) {
-    const other = Math.floor(random() * (index + 1));
-    [result[index], result[other]] = [result[other]!, result[index]!];
-  }
-  return result;
-}
-
 export interface SetupOptions {
   mission: number;
   playerIds: string[];
@@ -44,12 +26,14 @@ export interface SetupOptions {
   /** Fresh independent draws in [0, 1); mutually exclusive with seed. Never sent to clients. */
   random?: () => number;
   captainId?: string;
+  now?: number;
   rules?: Partial<RulesOptions>;
 }
 
 export function createGame(options: SetupOptions): GameState {
   const { mission, playerIds, seed } = options;
   const config = missionConfig(mission, playerIds.length);
+  const definition = missionRules(mission);
   if (new Set(playerIds).size !== playerIds.length || playerIds.some(id => typeof id !== "string" || !id.length)) throw new Error("Invalid setup");
   if ((seed === undefined) === (options.random === undefined) || (seed !== undefined && !Number.isSafeInteger(seed))) throw new Error("Supply exactly one random source");
   const source = options.random ?? seededRandom(seed!);
@@ -69,6 +53,7 @@ export function createGame(options: SetupOptions): GameState {
   }
   // Opaque IDs are assigned only after shuffling, never derived from a hidden face.
   const deck: Omit<Wire, "id">[] = [];
+  const reds: Omit<Wire, "id">[] = [];
   for (let value = 1; value <= config.blueMax; value++) {
     for (let copy = 0; copy < 4; copy++) deck.push({ color: "blue", sortKey: value * 10, status: "uncut", info: null });
   }
@@ -77,23 +62,35 @@ export function createGame(options: SetupOptions): GameState {
     const spec = config[color];
     const candidates = shuffle(Array.from({ length: spec.pool }, (_, index) => (index + 1) * 10 + (color === "red" ? 5 : 1)), random).slice(0, spec.candidates);
     for (const sortKey of candidates) markers.push({ color, sortKey, certainty: spec.candidates === spec.included ? "definite" : "possible" });
-    for (const sortKey of shuffle(candidates, random).slice(0, spec.included)) deck.push({ color, sortKey, status: "uncut", info: null });
+    for (const sortKey of shuffle(candidates, random).slice(0, spec.included)) {
+      (definition.separateReds && color === "red" ? reds : deck).push({ color, sortKey, status: "uncut", info: null });
+    }
   }
-  shuffle(deck, random).forEach((wire, index) => stands[index % stands.length]!.wires.push({ ...wire, id: `w${index + 1}` }));
+  const ids = reds.length ? shuffle(Array.from({ length: deck.length + reds.length }, (_, i) => i + 1), random) : null;
+  shuffle(deck, random).forEach((wire, i) => stands[i % stands.length]!.wires.push({ ...wire, id: `w${ids?.[i] ?? i + 1}` }));
+  const redStands = playerIds.length === 2 ? stands : clockwise.map(owner => stands.find(stand => stand.ownerId === owner)!);
+  reds.forEach((wire, i) => redStands[i]!.wires.push({ ...wire, id: `w${ids![deck.length + i]}` }));
   stands.forEach(stand => stand.wires.sort((left, right) => left.sortKey - right.sortKey));
-  return {
+  const equipmentDeck = shuffle(config.equipmentPool, random);
+  const state: GameState = {
     revision: 0, config, rules: { doubleDetectorYellow: options.rules?.doubleDetectorYellow ?? true },
     players: playerIds.map(id => ({ id, doubleDetectorUsed: false })), captainId, activePlayerId: captainId,
-    phase: "initialClues", stands, markers,
-    equipment: shuffle(config.equipmentPool, random).slice(0, playerIds.length).map(card => ({ card, state: "locked" })),
+    phase: "initialClues", stands, markers, equipmentDeck, missionState: { numbers: [] },
+    equipment: equipmentDeck.splice(0, playerIds.length).map(card => ({ card, state: "locked" })),
     failures: 0, failureLimit: playerIds.length, validations: [], relations: [], history: [], initialCluePlayers: [],
     pending: null, stabilizer: false, turnTouched: false, outcome: null,
   };
+  definition.prepare?.(state, random);
+  for (const item of state.equipment) definition.attachEquipment?.(state, item);
+  const firstClue = clockwise.find(seat => !definition.skipClue?.(state, seat) && !state.initialCluePlayers.includes(seat));
+  if (firstClue) state.activePlayerId = firstClue;
+  else startPlay(state, options.now ?? Date.now());
+  return state;
 }
 
 /** Start a clean attempt; turn order is unchanged and Captain rotates clockwise. */
-export function retryGame(previous: GameState, source: number | (() => number), mission = previous.config.mission): GameState {
+export function retryGame(previous: GameState, source: number | (() => number), mission = previous.config.mission, now?: number): GameState {
   const playerIds = previous.players.map(player => player.id);
   const randomness = typeof source === "number" ? { seed: source } : { random: source };
-  return createGame({ mission, playerIds, ...randomness, captainId: playerIds[(playerIds.indexOf(previous.captainId) + 1) % playerIds.length], rules: previous.rules });
+  return createGame({ mission, playerIds, ...randomness, captainId: playerIds[(playerIds.indexOf(previous.captainId) + 1) % playerIds.length], rules: previous.rules, now });
 }
