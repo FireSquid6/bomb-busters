@@ -112,15 +112,17 @@ describe("special mission commands and restrictions", () => {
     expect(selectable(room.game!,"public-blue",draft)).toBe(false);
     expect(() => buildCommand(room.game!,{...draft,selected:["a-red","hidden1"]})).toThrow();
     expect(() => buildCommand(room.game!,{...draft,selected:["a-red","a-red","hidden1"]})).toThrow();
-    expect(render(room)).not.toContain('<option value="revealRed"');
+    expect(render(room)).toContain('data-mode="tripleRed"');
+    expect(render(room)).not.toContain('data-mode="revealRed"');
     expect(board(room,draft)).toContain("One wrong tile ends the attempt");
     expect(render(room)).toContain("no 12 at setup");
     expect(render(room)).toContain("not a permanent absence");
     room.game!.activePlayerId = "b";
     expect(selectable(room.game!,"hidden1",draft)).toBe(false);
     room.game!.missionRules!.redTriple = false;
-    expect(render(room)).not.toContain('<option value="tripleRed"');
-    expect(render(room)).not.toContain('<option value="revealRed"');
+    room.game!.activePlayerId = "a";
+    expect(render(room)).not.toContain('data-mode="tripleRed"');
+    expect(render(room)).not.toContain('data-mode="revealRed"');
   });
   test("mission 14 rookie sees failure warning but no usable Stabilizer; other player can prepare it", () => {
     const room = fixture(14,{role:{playerId:"a",name:"Rookie",detail:"A failed Dual Cut detonates; no Stabilizer."},blockedEquipment:[9]});
@@ -156,7 +158,7 @@ describe("special mission commands and restrictions", () => {
     expect(html).toContain('class="clue negative"');
     expect(html).toContain("≠7");
     expect(html).not.toContain('data-card=');
-    expect(html).not.toContain('<option value="equipment"');
+    expect(html).not.toContain('data-mode="equipment"');
     expect(html).not.toContain("negativeKey");
     expect(selectable(room.game!,"a-blue",{...draft,mode:"equipment",card:4})).toBe(false);
     expect(html).toContain('<option value="double"');
@@ -187,7 +189,7 @@ describe("special mission commands and restrictions", () => {
     expect(buildCommand(room.game!,{...draft,key:1,selected:["a-blue"]})).toEqual({type:"dual",keys:[7],targets:["a-blue"]});
     expect(buildCommand(room.game!,{...draft,mode:"solo",key:1})).toEqual({type:"solo",key:7});
     expect(render(room)).not.toContain('data-card="8"');
-    expect(render(room)).not.toContain('value="equipment"');
+    expect(render(room)).not.toContain('data-mode="equipment"');
     expect(render(room)).toContain("available · reusable");
     room.game!.pending = {ownerId:"a",options:undefined};
     expect(render(room)).not.toContain("Draw & scan");

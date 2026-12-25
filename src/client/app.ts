@@ -1,6 +1,7 @@
 import type { RoomAction, ServerEvent, SessionView, LobbySummary } from "../server/protocol";
 import { Snapshots, buildCommand, escape as e, freshDraft, remainingTime } from "./model";
-import { board, directory, lobby, rules } from "./view";
+import { board, rules } from "./view";
+import { directory, identity, image, lobby, roomCode } from "./rooms";
 
 const root = document.querySelector<HTMLElement>("#app")!;
 const snapshots = new Snapshots();
@@ -42,7 +43,16 @@ function render(): void {
   const nameSelection = focusId === "name" ? [focus?.selectionStart, focus?.selectionEnd] : undefined;
   const scrollPositions = new Map(Array.from(root.querySelectorAll<HTMLElement>("[data-scroll]")).map(element => [element.dataset.scroll, { left: element.scrollLeft, top: element.scrollTop }]));
   const openDetails = new Map(Array.from(root.querySelectorAll<HTMLDetailsElement>("details[id]")).map(details => [details.id, details.open]));
-  root.innerHTML = `<header><img src="/assets/branding/logo.svg" alt="Bomb Busters"><div><span class="connection" role="status">${e(connection)}</span>${registered ? `<span>${e(name)}</span>` : ""}</div></header><main><div id="error" role="alert" tabindex="-1">${e(error)}</div>${registered ? `<details id="profile-details" class="identity"><summary>Display name</summary><form id="identity"><label>Name <input id="name" name="name" maxlength="32" required value="${e(nameDraft ?? name)}" autocomplete="nickname"></label><button>Save name</button></form></details>` : `<section class="paper welcome"><h1>Welcome to Bomb Busters</h1><p>A cooperative deduction table for 2–5 players. Your own wires are private; teammates see only clues and cuts.</p><form id="identity"><label>Display name <input id="name" name="name" maxlength="32" required value="${e(nameDraft ?? "")}" autocomplete="nickname"></label><button>Take a seat</button></form></section>`}${registered ? snapshots.room ? snapshots.room.game ? board(snapshots.room,draft) : lobby(snapshots.room) : directory(rooms) : ""}${rules}</main><footer>Private / trusted-LAN playtest · Missions 1–19 · No audio</footer>`;
+  const room = snapshots.room;
+  const profile = identity(nameDraft ?? name, registered);
+  const code = root.querySelector<HTMLInputElement>("#code")?.value;
+  const page = room ? (room.game ? board(room,draft) : lobby(room)) : directory(rooms,registered ? "" : profile);
+  root.innerHTML = `<header><div class="brand">${image("characters/character-cool-rabbit.webp")} BOMB BUSTERS</div>
+    <span class="connection" role="status">${e(connection)}</span>
+    ${registered ? `<details id="profile-details"><summary>${e(name)}</summary>${profile}</details>` : ""}</header>
+    <main><div id="error" role="alert" tabindex="-1">${e(error)}</div>${page}${rules}</main>`;
+  const codeInput = root.querySelector<HTMLInputElement>("#code");
+  if (code && codeInput) codeInput.value = code;
   updateCountdown();
   root.querySelectorAll<HTMLDetailsElement>("details[id]").forEach(details => { if (openDetails.has(details.id)) details.open = openDetails.get(details.id)!; });
   root.querySelectorAll<HTMLElement>("[data-scroll]").forEach(element => { const position = scrollPositions.get(element.dataset.scroll); element.scrollLeft = position?.left ?? 0; element.scrollTop = position?.top ?? 0; });
@@ -128,12 +138,23 @@ async function action(action: RoomAction): Promise<void> {
   if (action.type === "leave") { snapshots.leave(); draft = freshDraft(); await listRooms(); }
   else accept(view,observed);
 }
+async function enterRoom(id?: string) {
+  const observed = snapshots.version;
+  const path = id ? `/api/rooms/${encodeURIComponent(id)}/join` : "/api/rooms";
+  accept(await api<SessionView>(path,{}),observed,true);
+}
 root.addEventListener("submit",event => {
   event.preventDefault();
   const form = event.target as HTMLFormElement;
   const enteredName = (form.elements.namedItem("name") as HTMLInputElement | null)?.value;
   void run(async () => {
-    if (form.id === "identity") {
+    if (form.id === "join") {
+      const code = form.querySelector<HTMLInputElement>("#code")!.value.trim().toUpperCase();
+      await listRooms();
+      const matches = rooms.filter(room => roomCode(room.id) === code);
+      if (matches.length !== 1) throw new Error("Check the room code or choose a room from the list.");
+      await enterRoom(matches[0].id);
+    } else if (form.id === "identity") {
       const observed = snapshots.version;
       const view = await api<SessionView>("/api/session", { name: enteredName });
       accept(view,observed);
@@ -146,6 +167,28 @@ root.addEventListener("submit",event => {
 root.addEventListener("click",event => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
   if (!button || button.disabled || busy) return;
+  if (button.id === "copy" && snapshots.room) {
+    const code = roomCode(snapshots.room.id);
+    const fallback = () => window.prompt("Copy the room code", code);
+    if (!navigator.clipboard) fallback();
+    else void navigator.clipboard.writeText(code).then(() => { button.textContent = "Copied"; }, fallback);
+    return;
+  }
+  if (button.dataset.mission) {
+    const mission = Number(button.dataset.mission);
+    if (mission !== snapshots.room?.mission) void run(() => action({type:"mission", mission}));
+    return;
+  }
+  if (button.dataset.mode) {
+    draft = { ...freshDraft(snapshots.room?.game), mode: button.dataset.mode, key: draft.key };
+    render(); return;
+  }
+  if (button.dataset.double) {
+    draft.mode = "dual";
+    draft.detector = draft.detector === "double" ? "" : "double";
+    draft.selected = [];
+    render(); return;
+  }
   if (button.dataset.handDirection) {
     const hands = root.querySelector<HTMLElement>(".private-stands");
     hands?.scrollBy({ left: Number(button.dataset.handDirection) * hands.clientWidth });
@@ -177,11 +220,8 @@ root.addEventListener("click",event => {
   if (id === "reset" && !confirm("Abort this attempt and return everyone to the lobby?")) return;
   void run(async () => {
     if (id === "refresh") await listRooms();
-    else if (id === "create" || join) {
-      const observed = snapshots.version;
-      const view = await api<SessionView>(join ? `/api/rooms/${encodeURIComponent(join)}/join` : "/api/rooms",{});
-      accept(view,observed,true);
-    } else await action({ type: id as "start" | "leave" | "reset" | "retry" });
+    else if (id === "create" || join) await enterRoom(join);
+    else await action({ type: id as "start" | "leave" | "reset" | "retry" });
   });
 });
 root.addEventListener("input",event => {
@@ -193,7 +233,7 @@ root.addEventListener("change",event => {
   if (input.id === "mission") { const mission = Number(input.value); void run(() => action({ type: "mission", mission })); return; }
   if (input.dataset.player) {
     draft.players = input.checked ? [...draft.players,input.dataset.player] : draft.players.filter(id => id !== input.dataset.player);
-  } else if (["mode","detector"].includes(input.id)) { draft = { ...draft, [input.id]: input.value, selected: [], players: [] }; }
+  } else if (input.id === "detector") { draft = { ...draft, [input.id]: input.value, selected: [], players: [] }; }
   else if (input.id === "fakeValue0" || input.id === "fakeValue1") {
     draft.fakeValues = [...draft.fakeValues];
     draft.fakeValues[input.id === "fakeValue0" ? 0 : 1] = Number(input.value);

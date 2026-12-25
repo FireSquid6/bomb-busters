@@ -1,4 +1,4 @@
-# Browser interface (G3 foundation, missions 1–19 extension)
+# Browser interface · Missions 1–19
 
 ## Run
 
@@ -6,12 +6,14 @@ Use the server startup in `docs/server.md` (`bun start`, then open its address).
 
 The interface provides registration/name editing, open-room refresh/create/join/leave, host mission selection/start, reserved-seat presence, rules, public track/markers/validations, private own stands, hidden/public teammate stands, missions 1–19 and their special commands, twelve numbered cards plus False Bottom where eligible, mission status, chronological history/relations (prior Radar scan records omitted in mission 18), and host retry/reset. Reset explicitly confirms aborting the attempt. Another browser profile is a different seat; tabs in the same profile share a seat.
 
+The dashboard lists open rooms and accepts the six-character code shown in the lobby. Codes are shortcuts to public listings, not secrets. If a code matches multiple rooms, use the list instead. Hosts select a mission from either box or the dropdown. The debrief uses recorded actions and final stand ownership; uncut teammate faces remain private.
+
 ## Controls and privacy
 
 - Tap/click tiles to toggle selection, then explicitly submit. Tab reaches controls; Space activates focused tile buttons/checkboxes; Enter submits forms. Selects use standard keyboard controls. No hover, dragging or automatic sole-option choice is required.
 - Initial clues and pending choices use explicit confirmation. Only the pending owner receives eligible tile controls. Others see only a waiting prompt, never options or their count.
 - Hidden tiles always use `wire-back.svg`, `?`, and labels containing only position/status/public clue. Artwork and accessibility labels use faces only when supplied by the server projection. No hidden eligibility is inferred.
-- On portrait screens, your private hand and action panel remain bottom-sticky while inspecting teammates. Multiple own stands share a horizontal rail with explicit previous/next stand buttons (also keyboard operable); wire rows can scroll. Collapse your hand to make more inspection room. Small-screen panels can scroll vertically. Tile selection and scroll positions survive local control redraws.
+- On portrait screens, the hand follows teammate stands, with actions and the public board below it. Multiple own stands share a horizontal rail with explicit previous/next stand buttons (also keyboard operable); wire rows can scroll. Collapse your hand to make more inspection room. Small-screen panels can scroll vertically. Tile selection and scroll positions survive local control redraws.
 - Equipment cards describe selection requirements; Prepare sets up the action/modifier controls. Server validation remains authoritative, including hidden-value-dependent Solo/labels/exchanges and start-of-turn timing. Rejections consume nothing. Triple/Super/X-or-Y are atomic Dual modifiers, not separate equipment commands. Super selects an entire teammate stand from one tapped tile.
 - History labels include opaque wire identities plus current positions. Exchanges can shift positions; history is chronological evidence, not a claim that an old fact describes the current layout. Mission 18 omits prior Radar scan records, retains ordinary action history and never archives scan answers.
 
@@ -28,7 +30,7 @@ Mission titles/descriptions in the lobby selector and table come from the shared
 - **15:** hidden equipment uses a card back and null identity, never a name or Prepare control. The visible Number card explains the four-cut unlock, ignoring printed triggers.
 - **17:** Rhett's setup selects two own non-red tiles in order with two unequal numbered clues. Public negative clues display **≠** and accessible “not” text, not positive equality. Rhett has no shared-equipment controls but keeps personal Double Detector and private choices. Failed X or Y ray clues use the **first declared key** server-side; no extra negative-key picker exists (a convention differing from the handoff proposal).
 - **18:** the original owner sees **Draw & scan** (`radarDraw`), then nomination buttons including self. The nominated cutter gets ordinary cut selection with the drawn key fixed; next turn follows the original owner. Radar is visibly available/reusable but has no standalone Prepare/query action. Only current per-stand yes/no answers are displayed; prior answers are not archived in engine history, cached by the UI or reconstructed from it. The UI retains ordinary action history but filters prior Radar scans and asks players not to recall old answers aloud. A deadlock flag warns without adding a pass or loss.
-- **10/19 timers:** show a server-synchronized countdown in the sticky hand panel using `{ deadline, serverNow }` and monotonic elapsed browser time. A 250 ms text-only update does not reset drafts or move focus. At local zero, wait for the server's result. Mission 19 is **visual-only: no source audio**, no generated cues or audio loading; start at 15:00 and jump once at displayed **10:00 → 05:00**. The future jump is not disclosed in the normal player UI. Reconnect accepts the current server deadline rather than restarting the timer.
+- **10/19 timers:** show a server-synchronized countdown at the top of the board using `{ deadline, serverNow }` and monotonic elapsed browser time. A 250 ms text-only update does not reset drafts or move focus. At local zero, wait for the server's result. Mission 19 is **visual-only: no source audio**, no generated cues or audio loading; start at 15:00 and jump once at displayed **10:00 → 05:00**. The future jump is not disclosed in the normal player UI. Reconnect accepts the current server deadline rather than restarting the timer.
 - Result text distinguishes `timeout`, `rookie`, `sequence`, red/skull loss and victory; terminal views remove action/Prepare controls and retain host retry/reset.
 
 ### Failure-dial artwork adaptation

@@ -86,6 +86,9 @@ describe("visible UI states and projection-only rendering",() => {
   test("lobby, directory, escaped names and presence",() => {
     const room = fixture(); room.game = null;
     expect(lobby(room)).toContain("Start mission");
+    expect(lobby(room)).toContain('data-mission="19"');
+    expect(lobby({...room,seatId:"b"})).not.toContain('data-mission=');
+    expect(lobby({...room,id:"bB42qWlonger"})).toContain('class="roomcode">BB42QW<');
     expect(lobby(room)).toContain("offline — seat reserved");
     expect(lobby(room)).toContain("Ada &lt;script&gt;");
     expect(lobby({...room,seatId:"b"})).not.toContain('id="start"');
@@ -135,6 +138,7 @@ describe("visible UI states and projection-only rendering",() => {
     for (const phase of ["won","lost"] as const) {
       room.game!.phase = phase; room.game!.outcome = phase === "won" ? "cleared" : "red";
       const html = board(room,freshDraft());
+      expect(html).toContain("Team statistics");
       expect(html).toContain('id="retry"'); expect(html).not.toContain('id="command"');
       expect(html).toContain(phase === "won" ? "Mission cleared!" : "unprotected red");
     }
