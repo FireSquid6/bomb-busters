@@ -20,8 +20,9 @@ export function parseCommand(input: unknown): Command | null {
       && Array.isArray(data.values) && data.values.length === 2 && Array.from(data.values).every(blue); break;
     case "solo": valid = shape(["type", "key"]) && key(data.key); break;
     case "dual":
-      valid = shape(["type", "keys", "targets"], ["detector", "ray", "stabilizer"])
+      valid = shape(["type", "keys", "targets"], ["ownWireIds", "detector", "ray", "stabilizer"])
         && list(data.keys, key, 1, 2) && list(data.targets, text, 1, 100)
+        && (data.ownWireIds === undefined || list(data.ownWireIds, text, (data.keys as Key[]).length, (data.keys as Key[]).length))
         && (data.detector === undefined || ["double", "triple", "super"].includes(data.detector as string))
         && (data.ray === undefined || typeof data.ray === "boolean") && (data.stabilizer === undefined || typeof data.stabilizer === "boolean");
       break;

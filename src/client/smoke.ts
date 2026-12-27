@@ -73,41 +73,81 @@ export async function smoke(endpoint = "http://127.0.0.1:19338", origin = "http:
       privacyChecks++;
     }
   }
-  async function keyboardSelect(client: CDP, selector: string, value: string): Promise<void> {
-    await client.click(selector,true);
-    await client.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Escape",code:"Escape"});
-    await client.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Escape",code:"Escape"});
+  async function keyboardPick(client: CDP, selector: string): Promise<void> {
     await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`);
-    await client.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Home",code:"Home",windowsVirtualKeyCode:36});
-    await client.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Home",code:"Home",windowsVirtualKeyCode:36});
-    for (let index = 1; index < Number(value); index++) {
-      await client.send("Input.dispatchKeyEvent",{type:"keyDown",key:"ArrowDown",code:"ArrowDown",windowsVirtualKeyCode:40});
-      await client.send("Input.dispatchKeyEvent",{type:"keyUp",key:"ArrowDown",code:"ArrowDown",windowsVirtualKeyCode:40});
-    }
-    assert(await client.evaluate(`document.querySelector(${JSON.stringify(selector)}).value === ${JSON.stringify(value)}`),"Keyboard declaration did not update");
+    await client.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r"});
+    await client.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
+  }
+  async function register(client: CDP, name: string) {
+    await client.wait("document.querySelector('#name') && !document.querySelector('#name').disabled && document.querySelector('.connection')?.textContent.includes('Choose a display name')");
+    await client.evaluate("document.querySelector('#name').focus()");
+    await client.send("Input.insertText",{text:name});
+    await client.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r"});
+    await client.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
   }
   try {
-    for (const name of ["Desktop Ada","Portrait Bee"]) {
+    for (const portrait of [false, true]) {
       const {browserContextId} = await browser.send("Target.createBrowserContext"); contexts.push(browserContextId);
       const {targetId} = await browser.send("Target.createTarget",{url:origin,browserContextId});
       const targets = await (await fetch(`${endpoint}/json/list`)).json() as {id:string;webSocketDebuggerUrl:string}[];
       const client = await CDP.open(targets.find(target => target.id === targetId)!.webSocketDebuggerUrl); clients.push(client);
       await client.send("Runtime.enable"); await client.send("Page.enable"); await client.send("Page.bringToFront");
-      const portrait = name.startsWith("Portrait");
       await client.send("Emulation.setDeviceMetricsOverride",{width:portrait ? 390 : 1280,height:portrait ? 844 : 720,deviceScaleFactor:1,mobile:portrait});
       await client.send("Emulation.setTouchEmulationEnabled",{enabled:portrait});
-      await client.wait("document.querySelector('#name') && !document.querySelector('#name').disabled && document.querySelector('.connection')?.textContent.includes('Choose a display name')");
-      await client.evaluate("document.querySelector('#name').focus()");
-      await client.send("Input.insertText",{text:name});
-      await client.send("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",windowsVirtualKeyCode:13,text:"\r"});
-      await client.send("Input.dispatchKeyEvent",{type:"keyUp",key:"Enter",code:"Enter",windowsVirtualKeyCode:13});
-      await client.wait("document.querySelector('#create') && !document.querySelector('#create').disabled");
+      if (!portrait) {
+        await register(client,"Desktop Ada");
+        await client.wait("document.querySelector('#create') && !document.querySelector('#create').disabled");
+      }
     }
     const [host,guest] = clients;
     await host.click("#create"); await host.wait("document.querySelector('#start')");
     const roomId = (await snapshot(host)).id;
-    await guest.click("#refresh",true); await guest.click(`[data-join="${roomId}"]`,true);
+    await browser.send("Browser.grantPermissions", {origin, browserContextId: contexts[0], permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"]});
+    await host.send("Page.bringToFront");
+    await host.click("#copy");
+    await host.wait("document.querySelector('#invite-status').textContent === 'Room code copied.'");
+    assert(await host.evaluate("navigator.clipboard.readText()") === roomId.slice(0, 6).toUpperCase(), "Copy code did not copy the displayed room code");
+    await host.click("#copy-link");
+    await host.wait("document.querySelector('#invite-status').textContent === 'Invite link copied.'");
+    const invite = await host.evaluate("navigator.clipboard.readText()");
+    assert(new URL(invite).origin === origin && new URL(invite).searchParams.get("room") === roomId, "Copy invite link did not copy a link for this room");
+    await guest.send("Page.bringToFront");
+    await guest.send("Page.navigate", {url: invite});
+    await guest.wait("document.body.textContent.includes('Choose a name to join the invited room.')");
+    await register(guest,"Portrait Bee");
+    await guest.wait("document.querySelector('#leave') && !document.querySelector('#leave').disabled");
+    assert((await snapshot(guest)).id === roomId, "Registration did not automatically join the invited room");
+    assert(await guest.evaluate("!new URLSearchParams(location.search).has('room')"), "Invite was not consumed after joining");
+    await guest.click("#leave",true);
+    await guest.wait("document.querySelector('#create') && !document.querySelector('#create').disabled");
+    await guest.send("Page.navigate", {url: invite});
+    await guest.wait("document.querySelector('#leave') && !document.querySelector('#leave').disabled");
+    assert((await snapshot(guest)).id === roomId, "Registered player did not automatically join the invited room");
     await host.wait("document.querySelector('#start') && !document.querySelector('#start').disabled");
+    for (const [index, client] of clients.entries()) {
+      const cardTop = "document.querySelector('.mission-card').offsetTop";
+      await client.evaluate("document.fonts.ready.then(() => true)");
+      const top = await client.evaluate(cardTop);
+      for (const box of [1, 2, 3]) {
+        await client.click(`#lobby-box-${box}-toggle`,index === 1);
+        assert(await client.evaluate(`document.querySelectorAll('[name=lobby-boxes][open]').length === 1 && document.getElementById('lobby-box-${box}').open`),"Boxes did not open exclusively");
+        assert(await client.evaluate(cardTop) === top,"Opening a box moved the mission card");
+      }
+      await client.click("#lobby-box-3-toggle",index === 1);
+      assert(await client.evaluate(cardTop) === top,"Closing a box moved the mission card");
+    }
+    await host.click("#lobby-box-2-toggle");
+    await host.click('[data-mission="18"]');
+    await Promise.all(clients.map(client => client.wait("document.querySelector('.mission-card')?.textContent.includes('Reusable General Radar')")));
+    assert(await host.evaluate("document.querySelector('#lobby-box-2').open"),"Mission selection closed its box");
+    assert(await host.evaluate(`(() => {
+      const number = document.querySelector('[data-mission="11"] b');
+      const range = document.createRange(); range.selectNodeContents(number);
+      return number.textContent === '11' && range.getClientRects().length === 1;
+    })()`),"Two-digit mission number wrapped");
+    await host.click("#lobby-box-1-toggle");
+    await host.click('[data-mission="1"]');
+    await Promise.all(clients.map(client => client.wait("document.querySelector('#mission-title')?.textContent.startsWith('1.')")));
     await host.screenshot("/tmp/bb-g4-lobby.png");
     await host.click("#start");
     for (let count = 0;count < 2;count++) {
@@ -117,9 +157,9 @@ export async function smoke(endpoint = "http://127.0.0.1:19338", origin = "http:
       assert(active,"Missing initial clue input");
       await active.click('.own-zone [data-wire]:not(:disabled)',true);
       await active.click('#command button:not([type="button"])',true);
-      await active.wait("!document.querySelector('#command') || !!document.querySelector('#mode')");
+      await active.wait(`Number(document.querySelector('[data-game-revision]')?.dataset.gameRevision) >= ${count + 1}`);
     }
-    await Promise.all(clients.map(client => client.wait("!!document.querySelector('#mode')")));
+    await Promise.all(clients.map(client => client.wait("!document.querySelector('#command')")));
     await privateFaces();
     await host.screenshot("/tmp/bb-g4-desktop.png");
     await guest.screenshot("/tmp/bb-g4-portrait.png");
@@ -131,16 +171,38 @@ export async function smoke(endpoint = "http://127.0.0.1:19338", origin = "http:
     // Both initial clues are public. Declare a different owned number to reach skull without reading hidden faces.
     for (let failures = 1; failures <= 2; failures++) {
       let actor: CDP | undefined;
-      for (const client of clients) if (await client.evaluate("document.querySelector('#command strong')?.textContent.startsWith('Your turn')")) actor = client;
+      for (const client of clients) if (await client.evaluate("!!document.querySelector('.cut-guide')")) actor = client;
       assert(actor,"Missing active turn");
       const room = await snapshot(actor);
       const target = room.game.stands.filter((stand: any) => stand.ownerId !== room.seatId).flatMap((stand: any) => stand.wires).find((wire: any) => wire.info !== null);
       assert(target,"Seed fixture lacks a public clue");
       const own = room.game.stands.filter((stand: any) => stand.ownerId === room.seatId).flatMap((stand: any) => stand.wires).find((wire: any) => wire.face.color === "blue" && wire.face.sortKey / 10 !== target.info);
       assert(own,"Seed fixture lacks an owned mismatch");
-      await keyboardSelect(actor,"#key",String(own.face.sortKey / 10));
-      await actor.click(`.teammates [data-wire="${target.id}"]`,true);
-      await actor.click('#command button:not([type="button"])',true);
+      const targetButton = `.teammates [data-wire="${target.id}"]`;
+      assert(await actor.evaluate("!!document.querySelector('.own.pick-stand') && !document.querySelector('.teammates .pick-stand')"),"Start of cut must highlight only the acting hand");
+      if (failures === 1) {
+        const detector = '.own [data-double]:not(:disabled)';
+        await actor.click(detector,true);
+        assert(await actor.evaluate(`document.querySelector('${detector}')?.getAttribute('aria-pressed') === 'true'`),"Double Detector did not activate");
+        await actor.click(detector,true);
+        assert(await actor.evaluate(`document.querySelector('${detector}')?.getAttribute('aria-pressed') === 'false'`),"Double Detector did not deactivate");
+        await actor.evaluate(`(() => {
+          const animate = Element.prototype.animate;
+          Element.prototype.animate = function (...args) { if (this.matches('.board-grid')) window.boardShook = true; return animate.apply(this,args); };
+          window.illegalBuzz = new Promise(resolve => {
+            const start = OscillatorNode.prototype.start;
+            OscillatorNode.prototype.start = function (...args) { resolve(true); return start.apply(this,args); };
+          });
+        })()`);
+        await actor.click(targetButton,true);
+        assert(await actor.evaluate("document.querySelector('#error')?.textContent.includes('Illegal move') && window.boardShook"),"Targets picked before an own wire must show an error and shake the board");
+        assert(await actor.evaluate("window.illegalBuzz"),"Illegal move did not play the error sound");
+        assert((await snapshot(actor)).game.revision === room.game.revision,"Illegal pick submitted a move");
+      }
+      const ownButton = `.own-zone [data-wire="${own.id}"]`;
+      await keyboardPick(actor,ownButton);
+      assert(await actor.evaluate(`document.querySelector('${ownButton}')?.getAttribute('aria-pressed') === 'true' && !!document.querySelector('.teammates .pick-stand')`),"Selecting your own wire did not highlight the targets");
+      await actor.click(targetButton,true);
       await Promise.all(clients.map(client => client.wait(`document.querySelector('.public-board')?.textContent.includes('${failures}/2 failures')`)));
       await privateFaces();
     }
@@ -169,7 +231,7 @@ export async function smoke(endpoint = "http://127.0.0.1:19338", origin = "http:
     // Accept the real browser reset confirmation rather than replacing window.confirm.
     host.acceptNextDialog = true;
     await host.click("#reset");
-    await Promise.all(clients.map(client => client.wait("!!document.querySelector('#mission')")));
+    await Promise.all(clients.map(client => client.wait("!!document.querySelector('#mission-title')")));
     const lobby = await snapshot(host);
     assert(lobby.game === null && lobby.attempt === 2 && lobby.seats.length === 2,"Reset did not preserve lobby seats");
     await host.click("#start");
@@ -178,8 +240,45 @@ export async function smoke(endpoint = "http://127.0.0.1:19338", origin = "http:
     assert(restarted.game.captainId === initial.game.captainId && restarted.game.phase === "initialClues" && restarted.game.history.length === 0,"Reset/start did not rotate Captain and clear state");
     await privateFaces();
     await guest.screenshot("/tmp/bb-g4-reconnected.png");
+    const startSpecial = async (mission: number) => {
+      host.acceptNextDialog = true;
+      await host.click("#reset");
+      await Promise.all(clients.map(client => client.wait("!!document.querySelector('#mission-title')")));
+      await host.click("#lobby-box-2-toggle");
+      await host.click(`[data-mission="${mission}"]`);
+      await host.wait(`document.querySelector('#mission-title')?.textContent.startsWith('${mission}.')`);
+      await host.click("#start");
+      await Promise.all(clients.map(client => client.wait(`document.querySelector('.table-header')?.textContent.includes('Mission ${mission} ·')`)));
+    };
+    await startSpecial(17);
+    const rhett = await host.evaluate("!!document.querySelector('#command')") ? host : guest;
+    const rhettRoom = await snapshot(rhett);
+    const clues = rhettRoom.game.stands.find((stand: any) => stand.ownerId === rhettRoom.seatId).wires.filter((wire: any) => wire.face?.color === "blue").slice(0,2);
+    assert(clues.length === 2,"The seeded Rhett hand must contain two blue wires");
+    for (let index = 0; index < clues.length; index++) {
+      const wire = clues[index];
+      const offValue = wire.face.sortKey / 10 === 1 ? 2 : 1;
+      await rhett.click(`[data-wire="${wire.id}"]`,rhett === guest);
+      assert(await rhett.evaluate(`document.querySelector('#number-${index}-${wire.face.sortKey / 10}')?.disabled`),"Rhett must not be able to mark the actual number");
+      await rhett.click(`#number-${index}-${offValue}`,rhett === guest);
+    }
+    assert(await rhett.evaluate("!document.querySelector('.wire .position') && !document.querySelector('#command select')"),"Wire indices or clue dropdowns are still visible");
+    assert(await rhett.evaluate(`Array.from(document.querySelectorAll('.wire-value')).filter(node => node.textContent.includes('.')).every(node => {
+      const range = document.createRange(); range.selectNodeContents(node); return range.getClientRects().length === 1;
+    })`),"A decimal wire value wrapped");
+    await rhett.screenshot("/tmp/bb-special-rhett.png");
+    await rhett.click('#command button[type="submit"], #command button:not([type])',rhett === guest);
+    await Promise.all(clients.map(client => client.wait("document.querySelectorAll('.clue.negative').length === 2")));
+    await startSpecial(18);
+    const scanner = await host.evaluate("!!document.querySelector('#radar-draw')") ? host : guest;
+    await scanner.click("#radar-draw",scanner === guest);
+    await Promise.all(clients.map(client => client.wait("!!document.querySelector('[data-scan=hit]')")));
+    const nominee = await scanner.evaluate("document.querySelector('.nominees button:has(.good)').id");
+    await guest.screenshot("/tmp/bb-special-radar.png");
+    await scanner.click(`#${nominee}`,scanner === guest);
+    await Promise.all(clients.map(client => client.wait("document.querySelector('.radar-steps [aria-current]')?.textContent === 'Cut'")));
     assert(clients.every(client => client.errors.length === 0),"Browser exception: "+clients.flatMap(client => client.errors).join("\n"));
-    console.log(`PASS: 2 separate browser contexts; desktop 1280×720 + portrait 390×844; keyboard registration/declaration; create/list/join/start; 2 clues; 2 touch Dual misses → skull result; retry/Captain rotation/clean attempt 2; disconnect/reconnect + reload identity; confirmed reset/start/Captain rotation/clean attempt 3; ${privacyChecks} per-seat HTTP+DOM privacy checks; portrait stand arrows/no horizontal overflow; 0 JS exceptions. Screenshots /tmp/bb-g4-{lobby,desktop,portrait,result,reconnected}.png`);
+    console.log(`PASS: 2 separate browser contexts; desktop 1280×720 + portrait 390×844; keyboard registration/wire selection; illegal pick buzz and shake; copy code and invite link; auto-join before and after registration; exclusive, stable lobby boxes and synchronized mission cards; 2 clues; 2 touch Dual misses → skull result; retry/Captain rotation/clean attempt 2; disconnect/reconnect + reload identity; confirmed reset/start/Captain rotation/clean attempt 3; ${privacyChecks} per-seat HTTP+DOM privacy checks; portrait stand arrows/no horizontal overflow; unwrapped mission and wire values; Rhett clue tokens and Radar nominations; 0 JS exceptions. Screenshots /tmp/bb-g4-{lobby,desktop,portrait,result,reconnected}.png`);
   } finally {
     for (const client of clients) client.close();
     for (const browserContextId of contexts) await browser.send("Target.disposeBrowserContext",{browserContextId});

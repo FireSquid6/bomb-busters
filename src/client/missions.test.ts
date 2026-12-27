@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type { GameView } from "../game/types";
 import { missionCatalog } from "../game/mission-catalog";
 import type { RoomView } from "../server/protocol";
-import { buildCommand, freshDraft, remainingTime, selectable } from "./model";
+import { buildCommand, freshDraft, pickWire, remainingTime, selectable } from "./model";
 import { board, lobby } from "./view";
 
 // Projection-only fixtures keep UI checks independent of engine setup and randomness.
@@ -27,35 +27,55 @@ function fixture(mission: number, missionRules: GameView["missionRules"] = {}): 
 const render = (room: RoomView) => board(room,freshDraft(room.game));
 
 describe("mission selection and public rules", () => {
-  test("all 19 mission titles and descriptions come from the shared catalog", () => {
-    expect(missionCatalog).toHaveLength(19);
+  test("five exclusive boxes contain all 19 missions with no dropdown", () => {
     const room = fixture(19); room.game = null;
     const html = lobby(room);
-    for (const item of missionCatalog) expect(html).toContain(`value="${item.id}"`);
-    expect(html).toContain(missionCatalog[18].title);
-    expect(html).toContain(missionCatalog[18].description);
+    expect(html.match(/name="lobby-boxes"/g)).toHaveLength(5);
+    expect(html.match(/No missions in this box yet/g)).toHaveLength(3);
+    expect(html).not.toContain("<select");
+    for (const item of missionCatalog) expect(html).toContain(`data-mission="${item.id}"`);
+    expect(html).toContain('data-mission="19" aria-pressed="true"');
+    expect(lobby({ ...room, seatId: "b" })).not.toContain("data-mission=");
+  });
+  test("every mission has a setup and extra rules; counts follow the current player count", () => {
+    expect(missionCatalog).toHaveLength(19);
+    for (const item of missionCatalog) {
+      const html = lobby({ ...fixture(item.id), game: null });
+      expect(html).toContain(`<h3 id="mission-title">${item.id}. ${item.title}</h3>`);
+      expect(html).toContain(item.description);
+      expect(html).toContain("<h4>Setup <small>for 2 players</small></h4>");
+      expect(html).toContain("<h4>Extra Rules</h4>");
+      expect(html).toContain(item.extraRules);
+    }
+    const room = { ...fixture(14), game: null };
+    expect(lobby(room)).toContain("Yellow wires</dt><dd>4</dd>");
+    room.seats.push({ id: "c", name: "Cam", connected: true });
+    const html = lobby(room);
+    expect(html).toContain("Yellow wires</dt><dd>2 of 3 candidates</dd>");
+    expect(html).toContain("Red wires</dt><dd>2</dd>");
+    expect(html).toContain("False Bottom (#13) is in the pool");
+    expect(lobby({ ...room, mission: 18 })).toContain("Reusable General Radar (#8) only");
     expect(render(fixture(15))).toContain(missionCatalog[14].title);
   });
   for (const mission of [9,16]) test(`mission ${mission} shows sequence, progress, blocked declarations and deadlock`, () => {
     const room = fixture(mission,{sequence:[null,7,9],sequenceCuts:mission === 9 ? 2 : 4,progress:1,blockedKeys:[9],deadlock:true});
     const html = render(room);
-    expect(html).toContain('aria-current="step">B: 7');
-    expect(html).toContain("A: Face down");
-    expect(html).not.toContain("A: null");
+    expect(html).toContain('class="gate open" aria-current="step"><strong>B</strong><span class="piece">7');
+    expect(html).toContain('aria-label="Face down"');
     expect(html).toContain(`${mission === 9 ? 2 : 4} cuts per gate`);
-    expect(html).toContain('value="9"  disabled>9 · blocked');
-    expect(html).toContain("Rules deadlock");
+    expect(html).toContain('class="gate locked"');
+    expect(html).toContain("No legal cut");
     expect(html).not.toContain('class="result lost"');
-    expect(html).toContain("Both X or Y declarations must be allowed");
-    room.game!.missionRules!.blockedKeys = [1,2];
-    expect(freshDraft(room.game).key).toBe(3);
+    room.game!.stands[0].wires[0].face!.sortKey = 90;
+    expect(selectable(room.game!,"a-blue",freshDraft(room.game))).toBe(false);
   });
   test("mission 11 marks visible blue hazards without recoloring or exposing hidden faces", () => {
     const room = fixture(11,{number:3,numberKind:"hazard",blockedKeys:[3]});
     room.game!.stands[0].wires[0].hazard = true;
     room.game!.stands[1].wires[2].hazard = true;
     const html = render(room);
-    expect(html).toContain("Hazardous blue value");
+    expect(html).toContain('class="piece danger-piece">3</span><strong>Hazardous blue');
+    expect(html).toContain('class="hazard-label"');
     expect(html).toContain('Known blue 3; hazardous');
     expect(html).toContain('Cut blue 3; hazardous');
     expect(html).toContain('wires/wire-blue.svg');
@@ -71,8 +91,10 @@ describe("mission selection and public rules", () => {
     room.game!.equipment = [{card:13,state:"available",cover:7},{card:4,state:"locked",cover:9}];
     const html = render(room);
     expect(html).toContain("Number cover: 7");
-    expect(html).toContain("in addition to its normal trigger");
-    expect(html).toContain('data-card="13">Prepare False Bottom');
+    expect(html).toContain('aria-label="Unlock pairs"');
+    expect(html).toContain('title="Number cover 9">9');
+    expect(html).toContain('Prepare False Bottom');
+    expect(html).toContain('data-card="13"');
     expect(html).not.toContain('data-card="4"');
     expect(buildCommand(room.game!,{...freshDraft(),mode:"equipment",card:13})).toEqual({type:"equipment",card:13});
   });
@@ -86,7 +108,9 @@ describe("mission selection and public rules", () => {
     expect(html).not.toContain('value="null"');
     expect(html).not.toContain('data-card="null"');
     expect(html).toContain('data-card="4"');
-    expect(html).toContain("printed triggers do not apply");
+    expect(html).toContain("Next equipment unlock");
+    expect(html).toContain('aria-label="0 of 4"');
+    expect(html).not.toContain('aria-label="Unlock pairs"');
   });
 });
 
@@ -107,16 +131,19 @@ describe("special mission commands and restrictions", () => {
     const room = fixture(13,{redTriple:true,revealAction:"tripleRed",absence:[{playerId:"b",value:12}]});
     const draft = {...freshDraft(),mode:"tripleRed",selected:["a-red","hidden1","hidden2"]};
     expect(buildCommand(room.game!,draft)).toEqual({type:"tripleRed",wireIds:["a-red","hidden1","hidden2"]});
-    expect(selectable(room.game!,"a-blue",draft)).toBe(true);
+    expect(selectable(room.game!,"a-blue",{...draft,selected:[]})).toBe(true);
+    expect(selectable(room.game!,"a-blue",draft)).toBe(false);
     expect(selectable(room.game!,"hidden1",draft)).toBe(true);
     expect(selectable(room.game!,"public-blue",draft)).toBe(false);
     expect(() => buildCommand(room.game!,{...draft,selected:["a-red","hidden1"]})).toThrow();
     expect(() => buildCommand(room.game!,{...draft,selected:["a-red","a-red","hidden1"]})).toThrow();
     expect(render(room)).toContain('data-mode="tripleRed"');
     expect(render(room)).not.toContain('data-mode="revealRed"');
-    expect(board(room,draft)).toContain("One wrong tile ends the attempt");
-    expect(render(room)).toContain("no 12 at setup");
-    expect(render(room)).toContain("not a permanent absence");
+    expect(board(room,draft)).toContain("One wrong wire ends the attempt");
+    expect(board(room,draft)).toContain('aria-label="3 of 3 wires selected"');
+    expect(board(room,{...draft,selected:["a-red"]})).toMatch(/class="primary" disabled>Reveal chosen reds/);
+    expect(render(room)).toContain('aria-label="Absent at setup"');
+    expect(render(room)).toContain('class="piece">≠12');
     room.game!.activePlayerId = "b";
     expect(selectable(room.game!,"hidden1",draft)).toBe(false);
     room.game!.missionRules!.redTriple = false;
@@ -131,7 +158,7 @@ describe("special mission commands and restrictions", () => {
     expect(html).toContain("failed Dual Cut detonates");
     expect(html).toContain("unavailable to you");
     expect(html).not.toContain('data-card="9"');
-    expect(html).toMatch(/id="stabilizer"[^>]*disabled/);
+    expect(html).not.toContain('id="activate-card-9"');
     room.game!.missionRules!.role!.playerId = "b";
     room.game!.missionRules!.blockedEquipment = [];
     expect(render(room)).toContain('data-card="9"');
@@ -148,8 +175,13 @@ describe("special mission commands and restrictions", () => {
     ]) expect(() => buildCommand(room.game!,bad)).toThrow();
     expect(selectable(room.game!,"a-blue",draft)).toBe(true);
     expect(selectable(room.game!,"a-red",draft)).toBe(false);
-    expect(render(room)).toContain('id="fakeValue0"');
-    expect(render(room)).toContain('id="fakeValue1"');
+    const setup = board(room,draft);
+    expect(setup).not.toContain("<select");
+    expect(setup).toMatch(/id="number-0-7"[^>]*disabled>7/);
+    expect(setup).toMatch(/id="number-1-3"[^>]*disabled>3/);
+    expect(setup).toMatch(/id="number-0-3"[^>]*aria-pressed="true"/);
+    expect(board(room,{...draft,fakeValues:[0,7]})).toContain('<button disabled>Place negative clues');
+    expect(pickWire(room.game!,draft,"a-blue2").draft).toMatchObject({selected:["a-blue"],fakeValues:[7,0]});
     room.game!.phase = "playing";
     room.game!.equipment = [{card:6,state:"available"},{card:3,state:"available"}];
     room.game!.stands[1].wires[0].info = 7; room.game!.stands[1].wires[0].negative = true;
@@ -161,7 +193,7 @@ describe("special mission commands and restrictions", () => {
     expect(html).not.toContain('data-mode="equipment"');
     expect(html).not.toContain("negativeKey");
     expect(selectable(room.game!,"a-blue",{...draft,mode:"equipment",card:4})).toBe(false);
-    expect(html).toContain('<option value="double"');
+    expect(html).toContain('aria-label="Double Detector ready"');
     room.game!.pending = {ownerId:"a",options:["a-blue"]};
     expect(buildCommand(room.game!,{...draft,selected:["a-blue"]})).toEqual({type:"choose",wireId:"a-blue"});
   });
@@ -175,19 +207,23 @@ describe("special mission commands and restrictions", () => {
     expect(render(room)).toContain('data-nominee="a"');
     expect(render(room)).toContain('data-nominee="b"');
     expect(render(room)).toContain("Bee &lt;b&gt;");
-    expect(render(room)).toContain("Stand 1: <strong>No</strong>");
+    expect(render(room)).toContain('data-scan="miss">Radar 7 · Absent');
+    expect(render(room)).toContain('aria-label="Nominate Ada · Has 7"');
+    expect(render(room)).toContain('aria-current="step">Nominate');
     expect(buildCommand(room.game!,{...freshDraft(),mode:"nominate",players:["a"]})).toEqual({type:"nominate",playerId:"a"});
     expect(() => buildCommand(room.game!,{...freshDraft(),mode:"nominate"})).toThrow();
     room.game!.missionRules!.radar!.nominee = "b";
-    expect(render(room)).toContain("Turn owner: Ada · Cutter: Bee &lt;b&gt;");
+    expect(render(room)).toContain("Cutter: Bee &lt;b&gt; · Turn owner: Ada");
     expect(selectable(room.game!,"hidden1",freshDraft())).toBe(false);
     room.seatId = "b"; room.game!.seatId = "b";
-    expect(selectable(room.game!,"a-blue",freshDraft())).toBe(true);
-    expect(selectable(room.game!,"hidden1",freshDraft())).toBe(false);
+    room.game!.stands[1].wires[0].face = {color:"blue",sortKey:70};
+    room.game!.stands[1].wires[1].face = {color:"blue",sortKey:50};
     const draft = freshDraft(room.game);
-    expect(draft.key).toBe(7);
-    expect(buildCommand(room.game!,{...draft,key:1,selected:["a-blue"]})).toEqual({type:"dual",keys:[7],targets:["a-blue"]});
-    expect(buildCommand(room.game!,{...draft,mode:"solo",key:1})).toEqual({type:"solo",key:7});
+    expect(selectable(room.game!,"hidden1",draft)).toBe(true);
+    expect(selectable(room.game!,"hidden2",draft)).toBe(false);
+    expect(selectable(room.game!,"a-blue",draft)).toBe(false);
+    const ready = pickWire(room.game!,draft,"hidden1").draft;
+    expect(pickWire(room.game!,ready,"a-blue").command).toEqual({type:"dual",keys:[7],ownWireIds:["hidden1"],targets:["a-blue"]});
     expect(render(room)).not.toContain('data-card="8"');
     expect(render(room)).not.toContain('data-mode="equipment"');
     expect(render(room)).toContain("available · reusable");
@@ -198,9 +234,9 @@ describe("special mission commands and restrictions", () => {
   test("mission 18 an unscanned all-hazard hand must reveal instead of drawing", () => {
     const room = fixture(18,{radar:{}});
     for (const wire of room.game!.stands[0].wires) wire.hazard = true;
-    expect(render(room)).toContain('data-command="revealRed"');
+    expect(pickWire(room.game!,freshDraft(room.game),"a-red").command).toEqual({type:"revealRed"});
     expect(render(room)).not.toContain('data-command="radarDraw"');
-    expect(render(room)).toContain("You must reveal it instead of scanning");
+    expect(render(room)).toContain("Select a hazard in your hand to reveal it all.");
     room.game!.stands[0].wires[0].hazard = false;
     expect(render(room)).toContain('data-command="radarDraw"');
     expect(render(room)).not.toContain('data-command="revealRed"');
@@ -212,14 +248,14 @@ describe("special mission commands and restrictions", () => {
       {sequence:2,actorId:"a",event:"radarDraw",data:{oldScanSecret:"previous answer"}},
       {sequence:3,actorId:"a",event:"dual",data:{ordinaryHistory:"still visible"}},
     ];
-    expect(render(room)).toContain("ordinaryHistory");
-    expect(render(room)).toContain("still visible");
+    expect(render(room)).not.toContain("ordinaryHistory");
+    expect(render(room)).not.toContain("Chronological public history");
     expect(render(room)).not.toContain("oldScanSecret");
     expect(render(room)).not.toContain("previous answer");
-    expect(render(room)).toContain("Current Radar value: <strong>7");
+    expect(render(room)).toContain('data-scan="hit">Radar 7 · Present');
     room.game!.missionRules!.radar = {};
-    expect(render(room)).not.toContain("Current Radar value");
-    expect(render(room)).not.toContain('class="radar-answers"');
+    expect(render(room)).not.toContain('data-scan=');
+    expect(render(room)).toContain('aria-current="step">Scan');
   });
 });
 

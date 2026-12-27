@@ -78,11 +78,13 @@ function cutPair(state: GameState, actorId: string, ownId: string, targetId: str
   bookkeeping(state);
   nextTurn(state);
 }
-function selectActor(state: GameState, actorId: string, targetId: string) {
+function selectActor(state: GameState, actorId: string, targetId: string, ownWireIds?: string[]) {
   const target = locate(state, targetId).wire;
   const options = hand(state, actorId).filter(wire => matchKey(wire) === matchKey(target)).map(wire => wire.id);
+  const preselected = ownWireIds?.find(id => options.includes(id));
+  if (preselected) { cutPair(state, actorId, preselected, targetId); return; }
   requireRule(options.length);
-  // Keep the prompt even for one option so its existence cannot reveal copy counts.
+  // Declaration-only commands always prompt, even with one option.
   state.pending = { kind: "actor", ownerId: actorId, actorId, targetId, options };
 }
 function clue(state: GameState, actorId: string, id: string, guess?: Key) {
@@ -93,10 +95,11 @@ function clue(state: GameState, actorId: string, id: string, guess?: Key) {
   putClue(state, actorId, wire, negative ?? key, negative !== undefined);
 }
 function dual(state: GameState, actorId: string, command: Extract<Command, { type: "dual" }>) {
-  const { keys, targets, detector } = command;
+  const { keys, targets, detector, ownWireIds } = command;
   requireRule(keys.length === (command.ray ? 2 : 1));
   const own = hand(state, actorId);
-  requireRule(keys.every(key => own.some(wire => matchKey(wire) === key)));
+  requireRule(keys.every((key, index) => own.some(wire => matchKey(wire) === key
+    && (!ownWireIds || (wire.id === ownWireIds[index] && !isHazard(state, wire))))));
   const locations = targets.map(id => locate(state, id));
   const targetStand = locations[0]!.stand;
   requireRule(targetStand.ownerId !== actorId && locations.every(item => item.stand.id === targetStand.id && item.wire.status === "uncut"));
@@ -114,10 +117,9 @@ function dual(state: GameState, actorId: string, command: Extract<Command, { typ
   state.turnTouched = true;
   const matches = locations.filter(item => !isHazard(state, item.wire) && keys.includes(matchKey(item.wire) as Key)).map(item => item.wire.id);
   if (matches.length) {
-    // Every successful detector asks its owner, even with one match; observers
-    // must not infer that a second candidate also matched from a prompt appearing.
-    if (detector) state.pending = { kind: "target", ownerId: targetStand.ownerId, actorId, options: matches };
-    else selectActor(state, actorId, matches[0]!);
+    // Always ask the target owner for detector choices, regardless of match count.
+    if (detector) state.pending = { kind: "target", ownerId: targetStand.ownerId, actorId, options: matches, ownWireIds };
+    else selectActor(state, actorId, matches[0]!, ownWireIds);
     return;
   }
   const failure = missionRules(state.config.mission).dualFailure?.(state, actorId);
@@ -165,7 +167,7 @@ function choose(state: GameState, actorId: string, wireId: string) {
   const pending = state.pending;
   requireRule(pending && pending.ownerId === actorId && pending.options.includes(wireId));
   switch (pending.kind) {
-    case "target": selectActor(state, pending.actorId, wireId); break;
+    case "target": selectActor(state, pending.actorId, wireId, pending.ownWireIds); break;
     case "actor": cutPair(state, pending.actorId, wireId, pending.targetId); break;
     case "clue": clue(state, actorId, wireId, pending.guess); nextTurn(state); break;
     case "exchange": exchange(state, pending.actorId, pending.ownWireId, wireId); break;

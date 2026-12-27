@@ -54,13 +54,14 @@ export interface Draft {
   stabilizer: boolean;
   card: number;
   players: string[];
+  own: string[];
   selected: string[];
   fakeValues: [number, number];
 }
 export function freshDraft(game?: GameView | null): Draft {
   const allowed = [1,2,3,4,5,6,7,8,9,10,11,12,"yellow" as const].filter(key => !game?.missionRules?.blockedKeys?.includes(key));
-  const card = game?.equipment.find(item => item.card !== null && ![3,5,10].includes(item.card) && !item.reusable && !game?.missionRules?.blockedEquipment?.includes(item.card) && item.state === "available")?.card ?? 1;
-  return { mode: game && cutterId(game) !== game.seatId && game.missionRules?.canUseEquipment !== false ? "equipment" : "dual", key: game?.missionRules?.radar?.value ?? allowed[0] ?? 1, secondKey: allowed[1] ?? 2, detector: "", ray: false, stabilizer: false, card, players: [], selected: [], fakeValues: [1, 2] };
+  const card = game?.equipment.find(item => item.card !== null && !isCutModifier(item.card) && equipmentReady(game, item.card))?.card ?? 1;
+  return { mode: game && hazardHand(game) && game.missionRules?.revealAction === "tripleRed" ? "tripleRed" : "dual", key: game?.missionRules?.radar?.value ?? allowed[0] ?? 1, secondKey: allowed[1] ?? 2, detector: "", ray: false, stabilizer: false, card, players: [], own: [], selected: [], fakeValues: [0, 0] };
 }
 function requireCount(items: string[], min: number, max = min): void {
   if (items.length < min || items.length > max) throw new Error(`Select ${min === max ? min : `${min}–${max}`} item(s).`);
@@ -104,7 +105,7 @@ export function buildCommand(game: GameView, draft: Draft): Command {
       const stand = game.stands.find(stand => stand.wires.some(wire => wire.id === selected[0]));
       targets = stand?.wires.filter(wire => wire.status === "uncut").map(wire => wire.id) ?? [];
     } else requireCount(targets, draft.detector === "double" ? 2 : draft.detector === "triple" ? 3 : 1);
-    return { type: "dual", keys: draft.ray ? [key, draft.secondKey] : [key], targets,
+    return { type: "dual", keys: draft.ray ? [key, draft.secondKey] : [key], targets, ...(draft.own.length ? { ownWireIds: draft.own } : {}),
       ...(draft.detector ? { detector: draft.detector as "double" | "triple" | "super" } : {}),
       ...(draft.ray ? { ray: true } : {}), ...(draft.stabilizer ? { stabilizer: true } : {}) };
   }
@@ -126,13 +127,86 @@ export function selectable(game: GameView, wireId: string, draft: Draft): boolea
   if (game.pending) return !!game.pending.options?.includes(wireId);
   if (game.phase === "won" || game.phase === "lost") return false;
   const own = stand.ownerId === game.seatId;
-  if (game.phase === "initialClues") return game.activePlayerId === game.seatId && own && wire.status === "uncut" && (game.missionRules?.fakeClues && game.missionRules.role?.playerId === game.seatId ? !!wire.face && wire.face.color !== "red" : wire.face?.color === "blue");
+  if (game.phase === "initialClues") return game.activePlayerId === game.seatId && own && wire.status === "uncut" && wire.face?.color === "blue"
+    && (!initialFakeClues(game) || draft.selected.length < 2 || draft.selected.includes(wireId));
   const actor = game.missionRules?.radar?.nominee ?? game.activePlayerId;
-  if (draft.mode === "tripleRed") return actor === game.seatId && game.missionRules?.revealAction === "tripleRed" && game.missionRules.redTriple !== false && wire.status === "uncut";
-  if (draft.mode === "dual") return actor === game.seatId && !own && wire.status === "uncut";
-  if (draft.mode !== "equipment" || game.missionRules?.canUseEquipment === false || game.missionRules?.blockedEquipment?.includes(draft.card)) return false;
+  if (draft.mode === "tripleRed" || (hazardHand(game) && game.missionRules?.revealAction === "tripleRed")) return actor === game.seatId && game.missionRules?.revealAction === "tripleRed" && game.missionRules.redTriple !== false && wire.status === "uncut" && (draft.selected.length < 3 || draft.selected.includes(wireId));
+  if (directCut(game, draft)) {
+    if (wire.status !== "uncut") return false;
+    if (hazardHand(game)) return own;
+    if (!own) {
+      const chosen = draft.selected[0];
+      return draft.own.length === (draft.ray ? 2 : 1) && (!chosen || stand.wires.some(w => w.id === chosen))
+        && stand.wires.filter(w => w.status === "uncut").length >= targetCount(draft);
+    }
+    const key = wireKey(wire);
+    if (key === undefined || (game.missionRules?.radar?.value !== undefined && key !== game.missionRules.radar.value)) return false;
+    if (game.missionRules?.blockedKeys?.includes(key) && !(game.missionRules.deadlock && game.missionRules.deadlockLoses)) return false;
+    if (key === "yellow" && (draft.detector === "triple" || draft.detector === "super")) return false;
+    if (draft.own.includes(wireId) || !draft.own.length) return true;
+    if (draft.ray) return draft.own.length < 2 && key !== draft.key;
+    return !draft.detector && !draft.stabilizer && !game.stabilizer && !draft.selected.length && key === draft.key;
+  }
+  if (draft.mode !== "equipment" || !equipmentReady(game, draft.card)) return false;
   if (draft.card === 1 || draft.card === 12) return own;
   return own && wire.status === "uncut" && (draft.card === 2 || (draft.card === 4 && wire.face?.color === "blue"));
+}
+export function hazardHand(game: GameView): boolean {
+  if (game.phase !== "playing" || game.activePlayerId !== game.seatId || game.pending) return false;
+  const own = game.stands.filter(stand => stand.ownerId === game.seatId).flatMap(stand => stand.wires).filter(wire => wire.status === "uncut");
+  return own.length > 0 && own.every(wire => wire.face?.color === "red" || wire.hazard === true);
+}
+export function directCut(game: GameView, draft: Draft): boolean {
+  if (game.phase !== "playing" || game.pending) return false;
+  if (hazardHand(game)) return game.missionRules?.revealAction !== "tripleRed";
+  const radar = game.missionRules?.radar;
+  return draft.mode === "dual" && (!radar || !!radar.nominee) && cutterId(game) === game.seatId;
+}
+export const cutModifiers = { 3: "triple", 5: "super", 9: "stabilizer", 10: "ray" } as const;
+export function isCutModifier(card: number): card is keyof typeof cutModifiers { return Object.hasOwn(cutModifiers, card); }
+export function equipmentReady(game: GameView, card: number): boolean {
+  return game.phase === "playing" && !game.pending && !hazardHand(game) && game.missionRules?.canUseEquipment !== false
+    && !game.missionRules?.blockedEquipment?.includes(card) && game.equipment.some(item => item.card === card && item.state === "available" && !item.reusable);
+}
+const targetCount = (draft: Draft) => draft.detector === "triple" ? 3 : draft.detector === "double" ? 2 : 1;
+const wireKey = (wire: GameView["stands"][number]["wires"][number]): Key | undefined => !wire.face || wire.hazard || wire.face.color === "red"
+  ? undefined : wire.face.color === "yellow" ? "yellow" : wire.face.sortKey / 10;
+export function cutPrompt(game: GameView, draft: Draft): string {
+  if (hazardHand(game)) return "Select a hazard in your hand to reveal it all.";
+  if (!draft.own.length) {
+    const scan = game.missionRules?.radar?.value;
+    return scan !== undefined ? `Select a ${scan} from your hand.` : draft.ray ? "X or Y: select the first of two wires from your hand." : "Select a wire from your hand.";
+  }
+  if (draft.ray && draft.own.length < 2) return "X or Y: select a different value from your hand.";
+  if (draft.detector === "super") return "Select one teammate wire to target its entire stand.";
+  if (targetCount(draft) > 1) return `Select ${targetCount(draft) - draft.selected.length} more wires on one teammate stand.`;
+  return draft.ray || draft.stabilizer || game.stabilizer ? "Select a wire on a teammate’s stand." : "Select a teammate wire for a Dual Cut, or another matching wire of your own for a Solo Cut.";
+}
+export function toggleCutModifier(draft: Draft, modifier: "double" | "triple" | "super" | "ray" | "stabilizer"): Draft {
+  return { ...draft, mode: "dual", own: [], selected: [], ...(modifier === "ray" || modifier === "stabilizer"
+    ? { [modifier]: !draft[modifier] } : { detector: draft.detector === modifier ? "" : modifier }) };
+}
+export function pickWire(game: GameView, draft: Draft, id: string): { draft: Draft; command?: Command } {
+  const direct = directCut(game, draft);
+  if (!selectable(game, id, draft)) throw new Error(direct ? cutPrompt(game, draft) : "That wire cannot be selected right now.");
+  if (!direct) {
+    const selected = draft.selected.includes(id) ? draft.selected.filter(wire => wire !== id) : [...draft.selected, id];
+    const fakeValues: Draft["fakeValues"] = initialFakeClues(game)
+      ? [draft.fakeValues[draft.selected.indexOf(selected[0])] ?? 0, draft.fakeValues[draft.selected.indexOf(selected[1])] ?? 0] : draft.fakeValues;
+    return { draft: { ...draft, selected, fakeValues } };
+  }
+  if (hazardHand(game)) return { draft, command: { type: "revealRed" } };
+  const stand = game.stands.find(item => item.wires.some(wire => wire.id === id))!;
+  if (stand.ownerId === game.seatId) {
+    const key = wireKey(stand.wires.find(wire => wire.id === id)!)!;
+    if (draft.own.includes(id)) return { draft: { ...draft, own: [], selected: [] } };
+    if (!draft.own.length) return { draft: { ...draft, own: [id], key } };
+    if (draft.ray) return { draft: { ...draft, own: [...draft.own, id], secondKey: key } };
+    return { draft, command: { type: "solo", key } };
+  }
+  const selected = draft.selected.includes(id) ? draft.selected.filter(wire => wire !== id) : [...draft.selected, id];
+  const next = { ...draft, selected };
+  return { draft: next, ...(selected.length === targetCount(draft) ? { command: buildCommand(game, next) } : {}) };
 }
 export function cutterId(game: GameView): string {
   return game.missionRules?.radar?.nominee ?? game.activePlayerId;

@@ -1,5 +1,6 @@
-import type { RoomAction, ServerEvent, SessionView, LobbySummary } from "../server/protocol";
-import { Snapshots, buildCommand, escape as e, freshDraft, remainingTime } from "./model";
+import type { Command } from "../game/types";
+import type { RoomAction, RoomView, ServerEvent, SessionView, LobbySummary } from "../server/protocol";
+import { Snapshots, buildCommand, cutModifiers, escape as e, freshDraft, isCutModifier, pickWire, remainingTime, toggleCutModifier } from "./model";
 import { board, rules } from "./view";
 import { directory, identity, image, lobby, roomCode } from "./rooms";
 
@@ -9,6 +10,7 @@ let name = "";
 let nameDraft: string | undefined;
 let registered = false;
 let rooms: LobbySummary[] = [];
+let invitedRoom = new URLSearchParams(location.search).get("room");
 let draft = freshDraft();
 let busy = false;
 let error = "";
@@ -24,8 +26,10 @@ function updateCountdown(): void {
   if (timer !== countdownTimer) { countdownTimer = timer; countdownObserved = performance.now(); }
   const element = document.getElementById("countdown");
   if (!element || !timer) return;
-  const text = remainingTime(timer, performance.now() - countdownObserved);
+  const elapsed = performance.now() - countdownObserved;
+  const text = remainingTime(timer, elapsed);
   if (element.textContent !== text) element.textContent = text;
+  element.parentElement?.toggleAttribute("data-urgent", timer.deadline - timer.serverNow - elapsed <= 60_000);
 }
 // Update only the clock text: never reset a draft, move focus, or decide a loss locally.
 setInterval(updateCountdown, 250);
@@ -46,7 +50,7 @@ function render(): void {
   const room = snapshots.room;
   const profile = identity(nameDraft ?? name, registered);
   const code = root.querySelector<HTMLInputElement>("#code")?.value;
-  const page = room ? (room.game ? board(room,draft) : lobby(room)) : directory(rooms,registered ? "" : profile);
+  const page = room ? (room.game ? board(room,draft) : lobby(room)) : directory(rooms,registered ? "" : profile,invitedRoom !== null);
   root.innerHTML = `<header><div class="brand">${image("characters/character-cool-rabbit.webp")} BOMB BUSTERS</div>
     <span class="connection" role="status">${e(connection)}</span>
     ${registered ? `<details id="profile-details"><summary>${e(name)}</summary>${profile}</details>` : ""}</header>
@@ -61,10 +65,15 @@ function render(): void {
   target?.focus({ preventScroll: true });
   if (target instanceof HTMLInputElement && nameSelection) target.setSelectionRange(nameSelection[0] ?? null, nameSelection[1] ?? null);
 }
+function refreshDraft(previous: RoomView | null): void {
+  const room = snapshots.room;
+  if (previous?.id !== room?.id || previous?.attempt !== room?.attempt || previous?.game?.revision !== room?.game?.revision) draft = freshDraft(room?.game);
+}
 function accept(view: SessionView, observed: number, enter = false): void {
   name = view.name;
   registered = true;
-  if (enter && view.room ? snapshots.enter(view.room) : snapshots.accept(view.room,observed)) draft = freshDraft(snapshots.room?.game);
+  const previous = snapshots.room;
+  if (enter && view.room ? snapshots.enter(view.room) : snapshots.accept(view.room,observed)) refreshDraft(previous);
 }
 async function listRooms(): Promise<void> {
   const request = ++directoryRequest;
@@ -82,7 +91,8 @@ function connect(): void {
     if (socket !== current) return;
     try {
       const message = JSON.parse(event.data) as ServerEvent;
-      if (message.type === "room" && snapshots.accept(message.room)) { draft = freshDraft(snapshots.room?.game); render(); }
+      const previous = snapshots.room;
+      if (message.type === "room" && snapshots.accept(message.room)) { refreshDraft(previous); render(); }
     } catch { error = "Could not read a live update. Refresh to recover your seat."; render(); }
   };
   current.onclose = () => {
@@ -101,6 +111,7 @@ async function recover(): Promise<void> {
     accept(view,observed);
     if (!snapshots.room) await listRooms();
     connect();
+    if (invitedRoom !== null && !busy) return run(joinInvite);
   } catch (cause) {
     if (observed !== snapshots.version) return;
     if ((cause as Error).message === "unauthorized") {
@@ -115,8 +126,42 @@ async function recover(): Promise<void> {
   }
   render();
 }
-async function run(work: () => Promise<void>): Promise<void> {
+let audio: AudioContext | undefined;
+function unlockAudio() {
+  if (!window.AudioContext) return;
+  try { audio ??= new AudioContext(); } catch { return; }
+  if (audio.state !== "running") void audio.resume().catch(() => {});
+}
+function illegalFeedback() {
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    root.querySelector(".board-grid")?.animate([0, -6, 6, -4, 4, 0].map(x => ({ transform: `translateX(${x}px)` })), 220);
+  }
+  const context = audio;
+  if (!context) return;
+  const play = () => {
+    const buzz = context.createOscillator();
+    const volume = context.createGain();
+    const now = context.currentTime;
+    buzz.type = "triangle";
+    buzz.frequency.value = 110;
+    volume.gain.setValueAtTime(0.18, now);
+    volume.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+    buzz.connect(volume).connect(context.destination);
+    buzz.start(now);
+    buzz.stop(now + 0.14);
+  };
+  if (context.state === "running") play();
+  else void context.resume().then(play, () => {});
+}
+function illegalMove(message: string) {
+  error = `Illegal move. ${message}`;
+  render();
+  unlockAudio();
+  illegalFeedback();
+}
+async function run(work: () => Promise<void>, gameplay = false): Promise<void> {
   if (busy) return;
+  let rejected = false;
   busy = true; error = ""; render();
   try { await work(); }
   catch (cause) {
@@ -125,10 +170,22 @@ async function run(work: () => Promise<void>): Promise<void> {
       await recover();
       draft = freshDraft(snapshots.room?.game);
       error = "The table changed. Review the latest state and select your action again; nothing was replayed.";
-    } else if (message === "invalid-request") error = "Action not legal. Check the turn, tile ownership, declarations and available equipment. Nothing was consumed.";
+    } else if (message === "invalid-request") {
+      rejected = gameplay;
+      if (gameplay) draft = { ...draft, own: [], selected: [] };
+      error = "Action not legal. Check the turn, wire selection and equipment. Nothing was consumed.";
+    }
     else if (message === "unauthorized") { await recover(); error = "Seat unavailable. Register again if the server restarted."; }
     else error = message === "not-found" ? "That room is no longer open. Refresh the list." : message === "capacity" ? "Server capacity reached. Try again later." : message;
-  } finally { busy = false; render(); if (error) document.getElementById("error")?.focus({ preventScroll: true }); }
+  } finally {
+    busy = false; render();
+    if (error) document.getElementById("error")?.focus({ preventScroll: true });
+    if (rejected) illegalFeedback();
+  }
+}
+function sendCommand(command: Command) {
+  unlockAudio();
+  void run(() => action({ type: "command", command }), true);
 }
 async function action(action: RoomAction): Promise<void> {
   const room = snapshots.room;
@@ -143,10 +200,31 @@ async function enterRoom(id?: string) {
   const path = id ? `/api/rooms/${encodeURIComponent(id)}/join` : "/api/rooms";
   accept(await api<SessionView>(path,{}),observed,true);
 }
+async function joinInvite(): Promise<void> {
+  const id = invitedRoom;
+  if (id === null) return;
+  invitedRoom = null;
+  const url = new URL(location.href);
+  url.searchParams.delete("room");
+  history.replaceState(history.state, "", url);
+  if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("This invite link is invalid.");
+  if (snapshots.room?.id === id) return;
+  if (snapshots.room) throw new Error("Leave your current room, then reopen the invite link to join.");
+  try { await enterRoom(id); }
+  catch (cause) {
+    if ((cause as Error).message === "conflict") throw new Error("Could not join from this invite. The room may be full or the mission may have started.");
+    throw cause;
+  }
+}
 root.addEventListener("submit",event => {
   event.preventDefault();
   const form = event.target as HTMLFormElement;
   const enteredName = (form.elements.namedItem("name") as HTMLInputElement | null)?.value;
+  if (form.id === "command" && snapshots.room?.game && !busy) {
+    try { sendCommand(buildCommand(snapshots.room.game,draft)); }
+    catch (cause) { illegalMove((cause as Error).message); }
+    return;
+  }
   void run(async () => {
     if (form.id === "join") {
       const code = form.querySelector<HTMLInputElement>("#code")!.value.trim().toUpperCase();
@@ -161,22 +239,31 @@ root.addEventListener("submit",event => {
       nameDraft = undefined;
       connect();
       if (!snapshots.room) await listRooms();
-    } else if (form.id === "command" && snapshots.room?.game) await action({ type: "command", command: buildCommand(snapshots.room.game,draft) });
+      await joinInvite();
+    }
   });
 });
 root.addEventListener("click",event => {
   const button = (event.target as HTMLElement).closest<HTMLButtonElement>("button");
   if (!button || button.disabled || busy) return;
-  if (button.id === "copy" && snapshots.room) {
-    const code = roomCode(snapshots.room.id);
-    const fallback = () => window.prompt("Copy the room code", code);
+  if ((button.id === "copy" || button.id === "copy-link") && snapshots.room) {
+    const link = button.id === "copy-link";
+    const url = new URL("/", location.href);
+    url.searchParams.set("room", snapshots.room.id);
+    const value = link ? url.href : roomCode(snapshots.room.id);
+    const fallback = () => window.prompt(link ? "Copy the invite link" : "Copy the room code", value);
     if (!navigator.clipboard) fallback();
-    else void navigator.clipboard.writeText(code).then(() => { button.textContent = "Copied"; }, fallback);
+    else void navigator.clipboard.writeText(value).then(() => {
+      const status = document.getElementById("invite-status");
+      if (status) status.textContent = link ? "Invite link copied." : "Room code copied.";
+    }, fallback);
     return;
   }
   if (button.dataset.mission) {
     const mission = Number(button.dataset.mission);
-    if (mission !== snapshots.room?.mission) void run(() => action({type:"mission", mission}));
+    if (mission !== snapshots.room?.mission) void run(() => action({type:"mission", mission})).then(() => {
+      if (document.activeElement === document.body) document.getElementById(button.id)?.focus({ preventScroll: true });
+    });
     return;
   }
   if (button.dataset.mode) {
@@ -184,36 +271,43 @@ root.addEventListener("click",event => {
     render(); return;
   }
   if (button.dataset.double) {
-    draft.mode = "dual";
-    draft.detector = draft.detector === "double" ? "" : "double";
-    draft.selected = [];
-    render(); return;
+    draft = toggleCutModifier(draft,"double");
+    error = ""; render(); return;
   }
   if (button.dataset.handDirection) {
     const hands = root.querySelector<HTMLElement>(".private-stands");
     hands?.scrollBy({ left: Number(button.dataset.handDirection) * hands.clientWidth });
     return;
   }
-  if (button.dataset.wire) {
-    const wireId = button.dataset.wire;
-    draft.selected = draft.selected.includes(wireId) ? draft.selected.filter(id => id !== wireId) : [...draft.selected, wireId];
+  if (button.dataset.wire && snapshots.room?.game) {
+    try {
+      const next = pickWire(snapshots.room.game,draft,button.dataset.wire);
+      draft = next.draft;
+      if (next.command) sendCommand(next.command);
+      else { error = ""; render(); }
+    } catch (cause) { illegalMove((cause as Error).message); }
+    return;
+  }
+  if (button.dataset.number) {
+    const value = Number(button.dataset.number);
+    const slot = button.dataset.clueSlot;
+    if (slot === "0" || slot === "1") {
+      draft.fakeValues = [...draft.fakeValues];
+      draft.fakeValues[Number(slot)] = value;
+    } else draft.key = value;
     render(); return;
   }
   if (button.dataset.command || button.dataset.nominee) {
-    const command = button.dataset.nominee ? { type: "nominate" as const, playerId: button.dataset.nominee } : { type: button.dataset.command as "claimTurn" | "radarDraw" | "revealRed" };
-    void run(() => action({ type: "command", command }));
+    const command = button.dataset.nominee ? { type: "nominate" as const, playerId: button.dataset.nominee } : { type: button.dataset.command as "claimTurn" | "radarDraw" };
+    sendCommand(command);
     return;
   }
   if (button.dataset.card) {
     const card = Number(button.dataset.card);
-    draft = freshDraft(snapshots.room?.game);
-    if ([3,5,10].includes(card)) {
-      draft.detector = card === 3 ? "triple" : card === 5 ? "super" : "";
-      draft.ray = card === 10;
-    } else { draft.mode = "equipment"; draft.card = card; }
-    render(); document.getElementById("mode")?.focus(); return;
+    draft = isCutModifier(card) ? toggleCutModifier(draft,cutModifiers[card]) : { ...freshDraft(snapshots.room?.game), mode: "equipment", card };
+    error = ""; render(); return;
   }
-  if (button.id === "clear") { draft.selected = []; draft.players = []; render(); return; }
+  if (button.id === "clear") { draft.own = []; draft.selected = []; draft.players = []; error = ""; render(); return; }
   const id = button.id;
   if (!["create","refresh","start","leave","reset","retry"].includes(id) && !button.dataset.join) return;
   const join = button.dataset.join;
@@ -230,18 +324,9 @@ root.addEventListener("input",event => {
 });
 root.addEventListener("change",event => {
   const input = event.target as HTMLInputElement;
-  if (input.id === "mission") { const mission = Number(input.value); void run(() => action({ type: "mission", mission })); return; }
   if (input.dataset.player) {
     draft.players = input.checked ? [...draft.players,input.dataset.player] : draft.players.filter(id => id !== input.dataset.player);
-  } else if (input.id === "detector") { draft = { ...draft, [input.id]: input.value, selected: [], players: [] }; }
-  else if (input.id === "fakeValue0" || input.id === "fakeValue1") {
-    draft.fakeValues = [...draft.fakeValues];
-    draft.fakeValues[input.id === "fakeValue0" ? 0 : 1] = Number(input.value);
-  }
-  else if (["key","secondKey"].includes(input.id)) draft = { ...draft,[input.id]: input.value === "yellow" ? "yellow" : Number(input.value) };
-  else if (input.id === "card") draft = { ...draft, card: Number(input.value), selected: [], players: [] };
-  else if (["ray","stabilizer"].includes(input.id)) draft = { ...draft,[input.id]: input.checked };
-  else return;
+  } else return;
   render();
 });
 window.addEventListener("online",() => { void recover(); });

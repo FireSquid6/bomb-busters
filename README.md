@@ -12,7 +12,7 @@ For a **trusted LAN**: `HOST=0.0.0.0 PORT=3000 bun start`, then share the host's
 
 Your own screen contains private wire faces: do not screen-share it with teammates. Refresh/reconnect retains the seat via an HttpOnly cookie. Clearing cookies, expiry or a server restart loses access; all rooms are in memory. A disconnected required player must return; there are no bots or automatic choices. Mission 10/19 countdowns continue during disconnects and pending choices; there is no per-seat input timeout. Host can return everyone to the lobby; retry or restart rotates Captain and redeals.
 
-This is **not a public service**: plain HTTP exposes cookies to network observers. No accounts, recovery, persistence, chat, spectators, campaigns, missions 20+ or audio. Mission 19 is visual-only (no source audio): 15:00 counts down to displayed 10:00, then jumps once to 05:00. Missions 16/18 flag unresolved deadlocks without inventing a pass or loss. Public hosting/abuse resistance is outside this release.
+This is **not a public service**: plain HTTP exposes cookies to network observers. No accounts, recovery, persistence, chat, spectators, campaigns or missions 20+. Mission 19’s timer is visual-only: 15:00 counts down to displayed 10:00, then jumps once to 05:00. Missions 16/18 flag unresolved deadlocks without inventing a pass or loss. Public hosting/abuse resistance is outside this release.
 
 Mission rule objects (`src/game/missions.ts`) and equipment card objects (`src/game/equipment.ts`) supply behavior through the shared atomic engine. A browser-safe mission catalog supplies titles/descriptions; per-seat projections keep hidden cards, decks and decisions private. See [rules](docs/rules.md) for architecture, mission overrides and implementation conventions.
 

@@ -1,11 +1,9 @@
+import { missionConfig } from "./mission-config";
 import { missionRules, startPlay } from "./missions";
 import { shuffle } from "./rules-core";
-import type { GameState, MissionConfig, RulesOptions, Wire } from "./types";
+import type { GameState, RulesOptions, Wire } from "./types";
 
-export function missionConfig(mission: number, playerCount: number): MissionConfig {
-  if (!Number.isInteger(playerCount) || playerCount < 2 || playerCount > 5) throw new Error("Invalid setup");
-  return { mission, ...missionRules(mission).config(playerCount) };
-}
+export { missionConfig } from "./mission-config";
 
 /** Deterministic PRNG for reproducible attempts; not for credentials or seat tokens. */
 export function seededRandom(seed: number): () => number {

@@ -127,9 +127,11 @@ export function startServer(options: Options = {}) {
       sweep();
       const url = new URL(request.url);
       const path = url.pathname;
-      // Cookie capabilities are same-origin only, including WebSocket upgrades.
+      // Allow opening a public invite page from another site, not cross-site API calls or WebSockets.
+      const inviteNavigation = path === "/" && request.method === "GET" && url.searchParams.has("room")
+        && request.headers.get("sec-fetch-mode") === "navigate" && request.headers.get("sec-fetch-dest") === "document";
       const origin = request.headers.get("origin");
-      if ((origin && origin !== url.origin) || request.headers.get("sec-fetch-site") === "cross-site") return failure("unauthorized", 403);
+      if ((origin && origin !== url.origin) || (request.headers.get("sec-fetch-site") === "cross-site" && !inviteNavigation)) return failure("unauthorized", 403);
       const token = request.headers.get("cookie")?.split(";").map(item => item.trim()).find(item => item.startsWith("bb_seat="))?.slice(8);
       let session = token ? sessions.get(token) : undefined;
       if (session) session.touched = now();

@@ -1,8 +1,7 @@
 import { radarAnswers } from "./equipment";
 import { allWires, cutCounts, hand, locate, lose, matchKey, putClue, record, requireRule, shuffle } from "./rules-core";
-import type { Command, EquipmentItem, GameState, Key, MissionConfig, MissionView, Wire } from "./types";
+import type { Command, EquipmentItem, GameState, Key, MissionView, Wire } from "./types";
 
-type WireSpec = number | readonly [included: number, candidates: number];
 type Draw = () => number;
 type Counts = Map<Key, number>;
 interface Action {
@@ -13,7 +12,6 @@ interface Action {
   nextTurn(): void;
 }
 interface Mission {
-  config(players: number): Omit<MissionConfig, "mission">;
   separateReds?: boolean;
   prepare?(state: GameState, random: Draw): void;
   skipClue?(state: GameState, seat: string): boolean;
@@ -36,15 +34,6 @@ interface Mission {
   view?(state: GameState, seat: string, counts: Counts): MissionView;
 }
 const values = Array.from({ length: 12 }, (_, i) => i + 1);
-function wireSpec(spec: WireSpec, pool: number) {
-  const [included, candidates] = typeof spec === "number" ? [spec, spec] : spec;
-  return { included, candidates, pool };
-}
-const config = (blueMax: number, red: WireSpec, yellow: WireSpec, equipmentPool = values, redPool = 11, yellowPool = 11) => ({
-  blueMax, red: wireSpec(red, redPool), yellow: wireSpec(yellow, yellowPool), equipmentPool: [...equipmentPool],
-});
-const field = (red: WireSpec, yellow: WireSpec, omit?: number) => config(12, red, yellow,
-  [...values, ...(wireSpec(yellow, 11).included ? [13] : [])].filter(card => card !== omit));
 const numbers = (random: Draw) => shuffle(values, random);
 const twoCaptainSkips = (state: GameState, seat: string) => state.players.length === 2 && seat === state.captainId;
 const captainRole = (state: GameState, name: string, detail: string) => ({ playerId: state.captainId, name, detail });
@@ -53,7 +42,7 @@ const onlyRed = (state: GameState, seat: string) => {
   return own.length > 0 && own.every(wire => wire.color === "red");
 };
 
-function sequence(needed: number, deadlockLoses = false): Omit<Mission, "config"> {
+function sequence(needed: number, deadlockLoses = false): Mission {
   const progress = (state: GameState, counts: Counts) => {
     const [a, b] = state.missionState.sequence!;
     return (counts.get(a!) ?? 0) < needed ? 0 : (counts.get(b!) ?? 0) < needed ? 1 : 2;
@@ -85,17 +74,10 @@ const advanceVisible = (state: GameState) => { state.missionState.current = stat
 const minutes = (count: number) => count * 60_000;
 
 const missions: Record<number, Mission> = {
-  1: { config: () => config(6, 0, 0, []) },
-  2: { config: () => config(8, 0, 2, [], 11, 7) },
-  3: { config: () => config(10, 1, 0, values.slice(0, 10), 9) },
-  4: { config: n => config(12, 1, n === 2 ? 4 : 2) },
-  5: { config: n => config(12, n === 2 ? 2 : 1, [2, 3]) },
-  6: { config: n => config(12, n === 2 ? 2 : 1, 4) },
-  7: { config: n => config(12, [1, n === 2 ? 3 : 2], 0) },
-  8: { config: n => config(12, [1, n === 2 ? 3 : 2], n === 2 ? 4 : [2, 3]) },
-  9: { config: n => n === 2 ? field(2, 4) : field(1, 2), ...sequence(2, true) },
+  1: {}, 2: {}, 3: {}, 4: {}, 5: {}, 6: {}, 7: {}, 8: {},
+  9: sequence(2, true),
   10: {
-    config: () => field(1, 4, 11), clock: { duration: n => minutes(n === 2 ? 12 : 15) },
+    clock: { duration: n => minutes(n === 2 ? 12 : 15) },
     firstTurn(state) { state.activePlayerId = ""; },
     finishTurn(state) {
       state.missionState.previous = state.activePlayerId;
@@ -112,19 +94,18 @@ const missions: Record<number, Mission> = {
     view: (state, seat) => ({ freeOrder: true, mayClaim: mayClaim(state, seat) }),
   },
   11: {
-    config: n => field(0, n === 2 ? 4 : 2), skipClue: twoCaptainSkips,
+    skipClue: twoCaptainSkips,
     prepare(state, random) { state.missionState.current = numbers(random)[0]; },
     hazard: (state, wire) => matchKey(wire) === state.missionState.current,
     allowKey: (state, key) => key !== state.missionState.current,
     view: state => ({ number: state.missionState.current, numberKind: "hazard", blockedKeys: [state.missionState.current!] }),
   },
   12: {
-    config: n => field(n === 2 ? 2 : 1, 4),
     prepare(state, random) { state.missionState.numbers = numbers(random); },
     attachEquipment(state, item) { item.cover = state.missionState.numbers.shift(); },
   },
   13: {
-    config: () => field(3, 0), separateReds: true, skipClue: twoCaptainSkips, mandatoryReveal: "tripleRed",
+    separateReds: true, skipClue: twoCaptainSkips, mandatoryReveal: "tripleRed",
     prepare(state, random) {
       state.missionState.absence = [];
       // Returning yellow tokens and redrawing is equivalent to drawing from the numbered pool only.
@@ -158,13 +139,12 @@ const missions: Record<number, Mission> = {
     view: state => ({ revealAction: "tripleRed", redTriple: allWires(state).some(w => w.color === "red" && w.status === "uncut"), absence: state.missionState.absence }),
   },
   14: {
-    config: n => n === 2 ? field(3, 4) : field(2, [2, 3]),
     dualFailure: (state, actor) => actor === state.captainId ? "rookie" : undefined,
     allowEquipment: (state, actor, card) => card !== 9 || actor !== state.captainId,
     view: state => ({ role: captainRole(state, "Rookie", "Failed Dual Cuts detonate; no Stabilizer.") }),
   },
   15: {
-    config: n => field([n === 2 ? 2 : 1, 3], 0), manualUnlock: true,
+    manualUnlock: true,
     prepare(state, random) {
       state.missionState.numbers = numbers(random);
       advanceVisible(state);
@@ -182,9 +162,8 @@ const missions: Record<number, Mission> = {
     },
     view: state => ({ number: state.missionState.current, numberKind: "unlock" }),
   },
-  16: { config: n => n === 2 ? field(2, 4) : field(1, [2, 3]), ...sequence(4) },
+  16: sequence(4),
   17: {
-    config: n => field(n === 2 ? 3 : [2, 3], 0),
     initial(state, actor, command) {
       if (actor !== state.captainId) return false;
       requireRule(command.type === "fakeClues");
@@ -202,7 +181,7 @@ const missions: Record<number, Mission> = {
     view: (state, seat) => ({ role: captainRole(state, "Rhett Herrings", "Places negative clues and cannot activate shared equipment."), fakeClues: state.phase === "initialClues" && seat === state.captainId }),
   },
   18: {
-    config: n => config(12, n === 2 ? 3 : 2, 0, []), skipClue: () => true,
+    skipClue: () => true,
     prepare(state, random) {
       state.equipment = [{ card: 8, state: "available", reusable: true }];
       state.missionState.numbers = numbers(random);
@@ -253,7 +232,6 @@ const missions: Record<number, Mission> = {
     },
   },
   19: {
-    config: () => field(1, [2, 3]),
     clock: { duration: () => minutes(15), jump: { after: minutes(5), remaining: minutes(5) } },
     view: state => state.phase === "won" ? { clearNote: "You unlocked the Missions 20–30 box. Those missions are not in this playtest." } : {},
   },

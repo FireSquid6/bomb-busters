@@ -409,6 +409,14 @@ describe("authoritative multiplayer", () => {
     expect(directory.some(room => room.id === expiredId)).toBe(false);
   });
 
+  test("allows opening invite links from another site without allowing cross-site API requests", async () => {
+    const server = setup();
+    const headers = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
+    expect((await fetch(new URL("/?room=example", server.url), { headers })).status).toBe(200);
+    expect((await fetch(new URL("/?room=example", server.url), { headers: { ...headers, "sec-fetch-dest": "iframe" } })).status).toBe(403);
+    expect((await fetch(new URL("/api/rooms?room=example", server.url), { headers })).status).toBe(403);
+  });
+
   test("serves only handoff visuals, rejects audio and traversal; no game files", async () => {
     const server = setup();
     expect((await fetch(new URL("/assets/wires/wire-blue.svg", server.url))).status).toBe(200);

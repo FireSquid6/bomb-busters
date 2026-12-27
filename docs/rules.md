@@ -8,13 +8,13 @@ Two to five seats cooperate to clear every wire, including safely revealing red 
 
 Unless overridden by the mission, each player places one initial numbered clue on an own blue wire, Captain first clockwise (one per player, not per stand). Yellow is never an initial clue. Each stand is sorted separately by integer-tenths sorting values: blue 10–120, yellow 11–111, red 15–115. All yellow tiles match each other regardless of sorting value. Red is not a legal declared key.
 
-- **Dual Cut:** declare an owned uncut blue value or yellow, and select an uncut tile on one teammate's stand. Success cuts that target and one matching own tile, without dial cost. Failure cuts neither, costs one failure, and clues the target's actual number or yellow category. The actor's intended tile is not exposed on failure. Unprotected red loses immediately. At skull, no clue or rescue follows.
+- **Dual Cut:** select an owned uncut blue or yellow wire, then an uncut wire on one teammate's stand. A match cuts both selected wires without dial cost. Failure cuts neither, costs one failure, and clues the target's actual number or yellow category. The actor's intended tile is not exposed on failure. Unprotected red loses immediately. At skull, no clue or rescue follows.
 - **Solo Cut:** cut every remaining tile of a key only if all remaining tiles of that key are in the actor's hand, across either stand. Two of four still-uncut blue/yellow tiles are insufficient. Red cannot be solo-cut.
 - **Reveal Red:** safely reveal an all-red remaining hand on its own turn. This is not a cut and does not unlock equipment.
 - A first blue pair unlocks matching numbered equipment. All four cut copies validate that number. Four-wire Solo Cut both unlocks and validates. Used equipment stays used.
 - The skull is reached after `playerCount` ordinary failures (2, 3, 4 or 5). A correct cut never advances it. Rewinder clamps at the initial position.
 
-The public chronological history normally retains legal declarations, clues, cut identities, equipment facts, ordinary card-8 radar answers, exchange positions and outcomes. Mission 18 is different: `radarDraw` records only the scan event, not its value/answers; only the current scan is projected. The UI omits prior Radar scan records while retaining ordinary action history. It never records a failed actor's own tile or private choice candidates. Previous facts remain historical after a swap or cut, not claims about current ownership.
+The activity log used for scoring normally retains legal declarations, clues, cut identities, equipment facts, ordinary card-8 Radar answers, exchange positions and outcomes. The UI has no chronological history tab; ordinary Radar shows its result until the next logged action. Mission 18 is different: `radarDraw` records only the scan event, not its value/answers; only the current scan is projected. The UI shows only the current scan. It never records a failed actor's own tile or private choice candidates. Previous facts remain historical after a swap or cut, not claims about current ownership.
 
 ## Mission setup
 
@@ -68,7 +68,7 @@ All use blue 1–12 (48 tiles). Counts below are included/candidates; a single c
 
 ## Detectors and priority
 
-Double Detector consumes the character ability and selects two distinct uncut tiles on **one** teammate stand. Triple Detector selects three; Super Detector selects every uncut tile on that stand. At least one match succeeds; red nonmatches do not override a correct match. The owner privately chooses a matching target. The actor then privately chooses an own matching tile. Only the chosen pair becomes public.
+Double Detector consumes the character ability and selects two distinct uncut tiles on **one** teammate stand. Triple Detector selects three; Super Detector selects every uncut tile on that stand. At least one match succeeds; red nonmatches do not override a correct match. The owner privately chooses a matching target. The actor's preselected matching wire is then cut; declaration-only commands prompt the actor instead. Only the chosen pair becomes public.
 
 A failed detector costs exactly one failure, not one per target. If any non-red targets exist, the owner privately chooses one of them for a clue. With only red targets, lose unless protected. Ability/equipment uses are consumed even on failure. Batteries can restore character abilities, never equipment.
 
@@ -77,11 +77,11 @@ Commands are atomic. Validation completes before the accepted next state is retu
 1. Check seat, revision, phase, ownership, public target constraints, owned declarations and modifier availability.
 2. Consume modifiers and publish the declaration, **not** the actor's tile position.
 3. Prefer any correct target over nonmatching red; ask the target owner privately if a detector was used.
-4. On success, ask the actor privately for the matching own tile, then cut the pair, unlock equipment, validate and check victory.
+4. On success, use the preselected own wire for the matching key (or ask the actor privately if none was sent), then cut the pair, unlock equipment, validate and check victory.
 5. On failure, apply red/skull termination first. Otherwise apply the permitted clue (owner choice for detectors), then finish the turn.
 6. Advance clockwise to a nonempty hand, retaining red-only hands for their own reveal turn.
 
-Every successful Dual Cut prompts the actor, **even if only one tile is eligible**. Every nonterminal detector resolution with an eligible target/clue prompts its owner, **even if only one tile is eligible**. Otherwise observers could infer multiple matching targets or own copies merely from whether a prompt appeared. Clients must not auto-submit sole options publicly or announce private option counts. No other command, including equipment, can interrupt a pending choice. A missing player blocks choice resolution; no per-seat timeout or bot chooses for them. Mission 10/19 timers continue and can terminate the attempt while waiting.
+Every successful declaration-only Dual Cut prompts the actor, **even if only one tile is eligible**. A Dual Cut with preselected wires uses the selected match regardless of how many other copies the actor holds. Every nonterminal detector resolution with an eligible target/clue prompts its owner, **even if only one tile is eligible**. Clients must not auto-submit sole options publicly or announce private option counts. No other command, including equipment, can interrupt a pending choice. A missing player blocks choice resolution; no per-seat timeout or bot chooses for them. Mission 10/19 timers continue and can terminate the attempt while waiting.
 
 ## Equipment cards
 
@@ -120,11 +120,12 @@ Available equipment is shared, normally one use per attempt. Cards 1–12 normal
 
 ## Rule/card object architecture
 
-- `src/game/missions.ts`: private mission-rule objects keyed 1–19, accessed through `missionRules`. Each supplies configuration and optional setup, initial-clue, hazard, allowed-key, failure, equipment attachment/unlock, clue-polarity, actor/turn, special-action, clock and projection hooks. Mission-specific state/decks live in authoritative `GameState.missionState`, `equipmentDeck` and `timer`.
+- `src/game/mission-config.ts`: public, seat-count-dependent wire quantities and equipment pools, shared by the lobby mission cards and game setup.
+- `src/game/missions.ts`: private mission-rule objects keyed 1–19, accessed through `missionRules`. They supply optional setup, initial-clue, hazard, allowed-key, failure, equipment attachment/unlock, clue-polarity, actor/turn, special-action, clock and projection hooks. Mission-specific state/decks live in authoritative `GameState.missionState`, `equipmentDeck` and `timer`.
 - `src/game/equipment.ts`: card objects keyed 1–13, with `unlockKey` and standalone `activate` or atomic Dual `applyDual` effects. The engine binds an `EquipmentContext` for checked use, clues, recording, turn changes and drawing; mission policy remains in mission hooks, not generic card effects. `radarAnswers` is reused by ordinary Radar and mission 18.
 - `src/game/rules-core.ts`: shared validation, hand/location/matching, actual-cut counts, clue polarity, history, loss and shuffle helpers. `setup.ts` deals then invokes mission hooks; `engine.ts` coordinates cloned atomic transitions, pending choices and bookkeeping.
 - `src/game/view.ts`: per-seat allowlist plus mission projections; hidden equipment becomes `null`, hidden sequence values stay hidden, and timers expose only current deadline/server time, never future jump state or decks.
-- `src/game/mission-catalog.ts`: browser-safe titles/descriptions shared by UI and server mission selection. It contains no private rule objects/state. The browser imports this catalog and game/protocol types, not the engine or mission/card runtime.
+- `src/game/mission-catalog.ts`: browser-safe titles, descriptions and briefing copy shared by UI and server mission selection. The browser imports the catalog, public setup quantities and game/protocol types, not the engine or mission/card runtime.
 
 ## Typed integration API
 
@@ -138,7 +139,7 @@ parseCommand(input: unknown): Command | null
 applyCommand(state, seatId, input: unknown, expectedRevision?, now?, random?): CommandResult
 advanceClock(state, now): GameState
 projectView(state, seatId, now?): GameView | null
-missionCatalog // public array of { id, title, description }
+missionCatalog // public array of { id, title, description, extraRules, specialSetup? }
 ```
 
 `createGame` accepts missions 1–19 and 2–5 unique nonempty player IDs. Supply **exactly one** randomness mode: `seed: safeInteger` for deterministic tests/replays, or `random: () => number` for fresh independent production draws in [0, 1). Invalid/both/missing random sources reject setup. Production **must inject a cryptographic random source** (provided by the server runtime), not use a small deterministic seed or `Math.random`: observable deals/markers/own faces must not narrow hidden state to a small replayable seed space. No seed or random source is retained in state/views. A Captain is randomly chosen from that source if omitted. Seat order is the input order. `retryGame` takes a fresh draw function in production or a seed number in tests, rotates Captain clockwise and resets **all** attempt state; it optionally selects a different supported mission. Callers own host permission, retry/start timing, lobby capacity and session management. The exported seeded helper is for tests/replays, never production deals or credentials.
@@ -164,7 +165,7 @@ Keys are integers 1–12 or `"yellow"`. Tile IDs are opaque per-attempt IDs, not
 { type: "fakeClues", wireIds: [a,b], values: [first,second] } // mission 17 setup
 { type: "radarDraw" }                    // mission 18 turn owner; draws AND scans
 { type: "nominate", playerId }           // mission 18, including self
-{ type: "dual", keys: [key], targets: [wireId] }
+{ type: "dual", keys: [key], targets: [wireId] } // optional ownWireIds: one matching own wire per key, in key order
 { type: "dual", keys: [key], targets: [a,b], detector: "double" }
 { type: "dual", keys: [key], targets: [a,b,c], detector: "triple" }
 { type: "dual", keys: [key], targets: allUncutIdsOnOneStand, detector: "super" }

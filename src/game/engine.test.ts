@@ -138,11 +138,24 @@ describe("cuts, turns, history", () => {
     expect(state.activePlayerId).toBe("p3");
     expect(state.history.map(entry => entry.sequence)).toEqual(state.history.map((_, index) => index + 1));
   });
+  test("preselected own wire cuts on a match and must belong to the actor with the declared value", () => {
+    const state = fixture([[5,5,6], [5,7]]);
+    const ownWireId = wire(state,"p1",5,1);
+    const target = wire(state,"p2",5);
+    const command = { type:"dual", keys:[5], targets:[target], ownWireIds:[ownWireId] };
+    for (const ownWireIds of [[target], [wire(state,"p1",6)], [], [ownWireId, wire(state,"p1",5)]]) {
+      rejected(state,"p1",{ ...command, ownWireIds });
+    }
+    const next = send(state,"p1",command);
+    expect(next.pending).toBeNull();
+    expect(next.stands[0]!.wires.filter(tile => tile.status === "cut").map(tile => tile.id)).toEqual([ownWireId]);
+    expect(next.activePlayerId).toBe("p2");
+  });
   test("wrong blue reveals only target, no actor position; final failure has no clue", () => {
     let state = fixture([[5,5], [6,6]]);
     const target = wire(state, "p2", 6);
     const before = structuredClone(state);
-    state = send(state, "p1", { type: "dual", keys: [5], targets: [target] });
+    state = send(state, "p1", { type: "dual", keys: [5], targets: [target], ownWireIds: [wire(state,"p1",5)] });
     expect(before.failures).toBe(0);
     expect(state.failures).toBe(1);
     expect(state.stands[1]!.wires[0]!.info).toBe(6);
@@ -198,6 +211,17 @@ describe("cuts, turns, history", () => {
 });
 
 describe("detector choices and protections", () => {
+  test("ray and detector keep preselected wires private until the target owner picks a match", () => {
+    let state = fixture([[5,5,6,6], [5,6,7], [3]]);
+    const ownWireIds = [wire(state,"p1",5,1), wire(state,"p1",6,1)];
+    const targets = [wire(state,"p2",5), wire(state,"p2",6)];
+    state = send(state,"p1",{ type:"dual", keys:[5,6], targets, ownWireIds, ray:true, detector:"double" });
+    expect(projectView(state,"p2")!.pending).toEqual({ownerId:"p2",options:targets});
+    expect(JSON.stringify(projectView(state,"p3")!.history)).not.toContain(ownWireIds[1]!);
+    state = send(state,"p2",{ type:"choose", wireId:targets[1] });
+    expect(state.pending).toBeNull();
+    expect(state.history.find(entry => entry.event === "cut")!.data.wireIds).toEqual([ownWireIds[1],targets[1]]);
+  });
   test("two matches are private, owner chooses, actor chooses own copy, ability consumed once", () => {
     let state = fixture([[5,5,1], [5,5,2], [3]]);
     const targetIds = [wire(state, "p2", 5), wire(state, "p2", 5, 1)];

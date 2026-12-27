@@ -28,7 +28,7 @@ interface Decision {
   actorId: string;
 }
 export type Pending = Decision & (
-  | { kind: "target" }
+  | { kind: "target"; ownWireIds?: string[] }
   | { kind: "clue"; guess: Key }
   | { kind: "actor"; targetId: string }
   | { kind: "exchange"; ownWireId: string }
@@ -99,7 +99,7 @@ export type Command =
   | { type: "fakeClues"; wireIds: [string, string]; values: [number, number] }
   | { type: "radarDraw" }
   | { type: "nominate"; playerId: string }
-  | { type: "dual"; keys: Key[]; targets: string[]; detector?: "double" | "triple" | "super"; ray?: boolean; stabilizer?: boolean }
+  | { type: "dual"; keys: Key[]; targets: string[]; ownWireIds?: string[]; detector?: "double" | "triple" | "super"; ray?: boolean; stabilizer?: boolean }
   | { type: "solo"; key: Key }
   | { type: "revealRed" }
   | { type: "choose"; wireId: string }
