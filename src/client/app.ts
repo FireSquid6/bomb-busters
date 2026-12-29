@@ -1,8 +1,8 @@
 import type { Command } from "../game/types";
-import type { RoomAction, RoomView, ServerEvent, SessionView, LobbySummary } from "../server/protocol";
+import type { RoomAction, RoomView, ServerEvent, SessionView, LobbySummary, Visibility } from "../server/protocol";
 import { Snapshots, buildCommand, cutModifiers, escape as e, freshDraft, isCutModifier, pickWire, remainingTime, toggleCutModifier } from "./model";
 import { board, rules } from "./view";
-import { directory, identity, image, lobby, roomCode } from "./rooms";
+import { directory, identity, image, lobby } from "./rooms";
 
 const root = document.querySelector<HTMLElement>("#app")!;
 const snapshots = new Snapshots();
@@ -54,7 +54,7 @@ function render(): void {
   root.innerHTML = `<header><div class="brand">${image("characters/character-cool-rabbit.webp")} BOMB BUSTERS</div>
     <span class="connection" role="status">${e(connection)}</span>
     ${registered ? `<details id="profile-details"><summary>${e(name)}</summary>${profile}</details>` : ""}</header>
-    <main><div id="error" role="alert" tabindex="-1">${e(error)}</div>${page}${rules}</main>`;
+    <main><div id="error" role="alert" tabindex="-1">${e(error)}</div>${page}${rules}</main><footer><a href="/privacy.html" target="_blank">Privacy</a></footer>`;
   const codeInput = root.querySelector<HTMLInputElement>("#code");
   if (code && codeInput) codeInput.value = code;
   updateCountdown();
@@ -92,7 +92,14 @@ function connect(): void {
     try {
       const message = JSON.parse(event.data) as ServerEvent;
       const previous = snapshots.room;
-      if (message.type === "room" && snapshots.accept(message.room)) { refreshDraft(previous); render(); }
+      if (message.type === "left") {
+        if (previous?.id !== message.roomId) return;
+        snapshots.leave();
+        draft = freshDraft();
+        if (message.kicked) error = "The host removed you from the room.";
+        render();
+        void listRooms().then(render, () => {});
+      } else if (snapshots.accept(message.room)) { refreshDraft(previous); render(); }
     } catch { error = "Could not read a live update. Refresh to recover your seat."; render(); }
   };
   current.onclose = () => {
@@ -118,7 +125,7 @@ async function recover(): Promise<void> {
       registered = false;
       snapshots.leave();
       connection = "Choose a display name to connect";
-      if (name) error = "Your browser seat expired or the server restarted. Register again; the old seat cannot be recovered.";
+      if (name) error = "Your browser seat expired. Register again; the old seat cannot be recovered.";
     } else {
       connection = "Server unavailable · retrying";
       reconnectTimer = setTimeout(() => { void recover(); },1500);
@@ -175,8 +182,8 @@ async function run(work: () => Promise<void>, gameplay = false): Promise<void> {
       if (gameplay) draft = { ...draft, own: [], selected: [] };
       error = "Action not legal. Check the turn, wire selection and equipment. Nothing was consumed.";
     }
-    else if (message === "unauthorized") { await recover(); error = "Seat unavailable. Register again if the server restarted."; }
-    else error = message === "not-found" ? "That room is no longer open. Refresh the list." : message === "capacity" ? "Server capacity reached. Try again later." : message;
+    else if (message === "unauthorized") { await recover(); error = "Seat unavailable. If your seat expired, register again."; }
+    else error = message === "not-found" ? "That room is no longer open. Refresh the list." : message === "capacity" ? "Server capacity reached. Try again later." : message === "rate-limited" ? "Too many requests. Wait a minute, then try again." : message === "internal" ? "Something went wrong on the server. Try again." : message;
   } finally {
     busy = false; render();
     if (error) document.getElementById("error")?.focus({ preventScroll: true });
@@ -195,14 +202,17 @@ async function action(action: RoomAction): Promise<void> {
   if (action.type === "leave") { snapshots.leave(); draft = freshDraft(); await listRooms(); }
   else accept(view,observed);
 }
-async function enterRoom(id?: string) {
+async function joinRoom(id: string) {
   const observed = snapshots.version;
-  const path = id ? `/api/rooms/${encodeURIComponent(id)}/join` : "/api/rooms";
-  accept(await api<SessionView>(path,{}),observed,true);
+  accept(await api<SessionView>(`/api/rooms/${encodeURIComponent(id)}/join`,{}),observed,true);
+}
+async function createRoom(visibility: Visibility) {
+  const observed = snapshots.version;
+  accept(await api<SessionView>("/api/rooms",{ visibility }),observed,true);
 }
 async function joinInvite(): Promise<void> {
-  const id = invitedRoom;
-  if (id === null) return;
+  const id = invitedRoom?.toUpperCase();
+  if (id === undefined) return;
   invitedRoom = null;
   const url = new URL(location.href);
   url.searchParams.delete("room");
@@ -210,7 +220,7 @@ async function joinInvite(): Promise<void> {
   if (!/^[A-Za-z0-9_-]+$/.test(id)) throw new Error("This invite link is invalid.");
   if (snapshots.room?.id === id) return;
   if (snapshots.room) throw new Error("Leave your current room, then reopen the invite link to join.");
-  try { await enterRoom(id); }
+  try { await joinRoom(id); }
   catch (cause) {
     if ((cause as Error).message === "conflict") throw new Error("Could not join from this invite. The room may be full or the mission may have started.");
     throw cause;
@@ -228,10 +238,13 @@ root.addEventListener("submit",event => {
   void run(async () => {
     if (form.id === "join") {
       const code = form.querySelector<HTMLInputElement>("#code")!.value.trim().toUpperCase();
-      await listRooms();
-      const matches = rooms.filter(room => roomCode(room.id) === code);
-      if (matches.length !== 1) throw new Error("Check the room code or choose a room from the list.");
-      await enterRoom(matches[0].id);
+      try { await joinRoom(code); }
+      catch (cause) {
+        const message = (cause as Error).message;
+        if (message === "not-found") throw new Error("No room has that code. Check it and try again.");
+        if (message === "conflict") throw new Error("Could not join that room. It may be full or the mission may have started.");
+        throw cause;
+      }
     } else if (form.id === "identity") {
       const observed = snapshots.version;
       const view = await api<SessionView>("/api/session", { name: enteredName });
@@ -250,7 +263,7 @@ root.addEventListener("click",event => {
     const link = button.id === "copy-link";
     const url = new URL("/", location.href);
     url.searchParams.set("room", snapshots.room.id);
-    const value = link ? url.href : roomCode(snapshots.room.id);
+    const value = link ? url.href : snapshots.room.id;
     const fallback = () => window.prompt(link ? "Copy the invite link" : "Copy the room code", value);
     if (!navigator.clipboard) fallback();
     else void navigator.clipboard.writeText(value).then(() => {
@@ -264,6 +277,11 @@ root.addEventListener("click",event => {
     if (mission !== snapshots.room?.mission) void run(() => action({type:"mission", mission})).then(() => {
       if (document.activeElement === document.body) document.getElementById(button.id)?.focus({ preventScroll: true });
     });
+    return;
+  }
+  if (button.dataset.visibility) {
+    const visibility = button.dataset.visibility as Visibility;
+    void run(() => action({ type: "visibility", visibility }));
     return;
   }
   if (button.dataset.mode) {
@@ -308,13 +326,23 @@ root.addEventListener("click",event => {
     error = ""; render(); return;
   }
   if (button.id === "clear") { draft.own = []; draft.selected = []; draft.players = []; error = ""; render(); return; }
+  const seatId = button.dataset.kick;
+  if (seatId) {
+    const room = snapshots.room;
+    const seatName = room?.seats.find(seat => seat.id === seatId)?.name;
+    if (confirm(`Remove ${seatName}?${room?.game ? " This ends the current attempt and returns everyone to the lobby." : ""}`)) void run(() => action({ type: "kick", seatId }));
+    return;
+  }
   const id = button.id;
-  if (!["create","refresh","start","leave","reset","retry"].includes(id) && !button.dataset.join) return;
+  if (!["refresh","start","leave","reset","retry"].includes(id) && !button.dataset.join && !button.dataset.create) return;
   const join = button.dataset.join;
+  const create = button.dataset.create as Visibility | undefined;
+  if (id === "leave" && snapshots.room?.game && !confirm("Leave the room? This ends the attempt and returns everyone else to the lobby.")) return;
   if (id === "reset" && !confirm("Abort this attempt and return everyone to the lobby?")) return;
   void run(async () => {
     if (id === "refresh") await listRooms();
-    else if (id === "create" || join) await enterRoom(join);
+    else if (create) await createRoom(create);
+    else if (join) await joinRoom(join);
     else await action({ type: id as "start" | "leave" | "reset" | "retry" });
   });
 });
@@ -330,6 +358,8 @@ root.addEventListener("change",event => {
   render();
 });
 window.addEventListener("online",() => { void recover(); });
+// Browsers may keep a departed page cached with its socket open, which would show an absent player as online.
+window.addEventListener("pagehide",() => { socket?.close(); });
 window.addEventListener("pageshow",event => { if (event.persisted) void recover(); });
 render();
 void recover();

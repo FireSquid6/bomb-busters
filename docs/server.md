@@ -2,11 +2,11 @@
 
 ## Run and scope
 
-From the checkout root, `bun install --frozen-lockfile`, then `bun start`. Default: `http://127.0.0.1:3000`; `HOST=0.0.0.0 PORT=3000 bun start` enables trusted LAN access. `PORT=0` chooses a free port. Use HTTPS through a same-origin reverse proxy for anything outside a trusted machine/LAN. HTTP does not protect seat cookies from network observers. No public deployment, accounts, chat, spectators, persistence or audio.
+From the checkout root, `bun install --frozen-lockfile`, then `bun start`. Default: `http://127.0.0.1:3000`; `HOST=0.0.0.0 PORT=3000 bun start` enables trusted LAN access. `PORT=0` chooses a free port. Behind a TLS proxy, set `PUBLIC_ORIGIN` to the browser-facing origin (e.g. `https://play.example.com`), otherwise origin checks reject every POST. `NODE_ENV=production` bundles the client once per process; `GET /healthz` returns 503 if that bundle fails. The `Dockerfile` sets production defaults. Use HTTPS through a same-origin reverse proxy for anything outside a trusted machine/LAN. HTTP does not protect seat cookies from network observers. No accounts, chat, spectators or audio.
 
 `bun test` runs engine, server and client tests; `bun run typecheck` checks TypeScript. Dependencies are project-local pinned development packages, not global installs. Bun itself is supplied by the existing Nix profile (`/home/firesquid/.nix-profile/bin/bun` on the implementation host).
 
-The Bun server is authoritative and uses fresh independent `node:crypto.randomBytes` draws for **both** initial deals and retries, never a replayable seed or `Math.random`. The exported `startServer({ port, hostname, random, now, schedule, idleMs, webRoot })` has trusted test seams, not remotely configurable options. Room state never crosses the projection boundary. Credential and seat IDs always use independent 256-bit crypto randomness, including in tests.
+The Bun server is authoritative and uses fresh independent `node:crypto.randomBytes` draws for **both** initial deals and retries, never a replayable seed or `Math.random`. The exported `startServer({ port, hostname, random, now, schedule, idleMs, webRoot })` has trusted test seams, not remotely configurable options. Room state never crosses the projection boundary. Credential and seat IDs always use independent 256-bit crypto randomness, including in tests. Room IDs are the six-character room codes (about 30 bits, case-insensitive). They are the only thing protecting a private room, so join attempts are rate limited.
 
 ## Browser wire contract
 
@@ -16,11 +16,11 @@ Import **types only** from `src/server/protocol.ts` (which references game types
 | --- | --- | --- |
 | `POST /api/session` | `{ "name": "Ada" }` | `SessionView`; creates capability or updates existing display name |
 | `GET /api/session` | none | `SessionView` (refresh/recovery) |
-| `GET /api/rooms` | none | `LobbySummary[]`, only open, non-full lobbies |
-| `POST /api/rooms` | `{}` | `SessionView`, HTTP 201 |
+| `GET /api/rooms` | none | `LobbySummary[]`, only **public**, open, non-full lobbies |
+| `POST /api/rooms` | `{ "visibility": "public" \| "private" }` | `SessionView`, HTTP 201 |
 | `POST /api/rooms/:id/join` | `{}` | `SessionView` |
 | `POST /api/rooms/:id/action` | `ActionRequest` below | `SessionView` |
-| WebSocket `/api/events` | no client messages | `{ type: "room", room: RoomView }` on connection and every room/presence change |
+| WebSocket `/api/events` | no client messages | `{ type: "room", room: RoomView }` on connection and every room/presence change; `{ type: "left", roomId, kicked }` when this seat leaves or is removed |
 
 Except initial session registration and static assets, endpoints require the seat cookie. The directory contains counts/host labels, never player/game views. There is no arbitrary room-view endpoint. Connect the WebSocket before create/join (or after session recovery); it follows that browser's current room. Client WebSocket messages close the connection with code 1008. All actions use HTTP; do not auto-submit private sole choices.
 
@@ -30,27 +30,46 @@ interface ActionRequest {
   attempt: number;  // RoomView.attempt; lobby starts at 0, each deal increments
   action:
     | { type: "mission"; mission: number } // catalog IDs 1–19, host in lobby
+    | { type: "visibility"; visibility: "public" | "private" } // host in lobby
     | { type: "start" }                    // host, lobby, 2–5 seats
     | { type: "retry" }                    // host, won/lost only
     | { type: "reset" }                    // host, any running/finished attempt
-    | { type: "leave" }                    // lobby only
+    | { type: "leave" }                    // any time; ends a running attempt
+    | { type: "kick"; seatId: string }     // host, any other seat; ends a running attempt
     | { type: "command"; command: Command };
 }
 ```
 
-`SessionView = { name, room: RoomView | null }`. `RoomView` has `id`, `hostId`, `seatId`, `mission`, `revision`, `attempt`, `seats: { id, name, connected }[]`, and `game: GameView | null`. `GameView` and `Command` are defined in `src/game/types.ts`; legal shapes and private pending-choice behavior are documented in `docs/rules.md`. Submit `{type:"command",command}` with no actor/seat parameter. Engine actor identity is derived only from the capability. The server checks **both** current attempt and room revision before applying commands with the current engine revision. Presence/name changes also increment room revision; on 409 fetch session state and ask the user to act again, never replay a queued action blindly. If HTTP and WebSocket responses overlap, discard snapshots with an older room revision. A leave response has `room:null`; clear local room immediately.
+`SessionView = { name, room: RoomView | null }`. `RoomView` has `id`, `hostId`, `visibility`, `seatId`, `mission`, `revision`, `attempt`, `seats: { id, name, connected }[]`, and `game: GameView | null`. `GameView` and `Command` are defined in `src/game/types.ts`; legal shapes and private pending-choice behavior are documented in `docs/rules.md`. Submit `{type:"command",command}` with no actor/seat parameter. Engine actor identity is derived only from the capability. The server checks **both** current attempt and room revision before applying commands with the current engine revision. Presence/name changes also increment room revision; on 409 fetch session state and ask the user to act again, never replay a queued action blindly. If HTTP and WebSocket responses overlap, discard snapshots with an older room revision. A leave response has `room:null`; clear local room immediately.
 
-Errors are `{ error }`: `invalid-request` (400), `unauthorized` (401/403), `conflict` (409), `not-found` (404), `capacity` (503). Rule rejection uses the same generic invalid-request error, not hidden eligibility diagnostics. No authoritative state, capability, random source, or other seat's projection appears in a response or public log.
+Errors are `{ error }`: `invalid-request` (400), `unauthorized` (401/403), `conflict` (409), `not-found` (404), `capacity` (503), `rate-limited` (429, with `Retry-After`), `internal` (500). Rule rejection uses the same generic invalid-request error, not hidden eligibility diagnostics. No authoritative state, capability, random source, or other seat's projection appears in a response or public log.
 
-The cookie `bb_seat` is HttpOnly, SameSite=Strict, Path=/, 24-hour lifetime, Secure on HTTPS. It is an unguessable per-browser bearer capability, **not user authentication**; another tab shares the seat, another browser profile does not. Do not place capabilities in URLs/localStorage or log/share cookies. Same-origin Origin and Sec-Fetch-Site checks protect writes/upgrades; no CORS grants. A stolen capability controls that seat. Clearing/expiring the cookie loses access; there is no account recovery.
+The cookie `bb_seat` is HttpOnly, SameSite=Strict, Path=/, 24-hour lifetime renewed at most hourly by activity, Secure when `PUBLIC_ORIGIN` is HTTPS. It is an unguessable per-browser bearer capability, **not user authentication**; another tab shares the seat, another browser profile does not. Do not place capabilities in URLs/localStorage or log/share cookies. Same-origin Origin and Sec-Fetch-Site checks protect writes/upgrades; no CORS grants. A stolen capability controls that seat. Clearing/expiring the cookie loses access; there is no account recovery.
 
 ## Lobby, presence, retry and cleanup rulings
 
 - One browser capability has at most one seat in one room. Lobbies hold at most five; host selects mission and starts at 2–5. No late joins once started. Starting does not require every seat to have an open socket: missing input waits, but mission 10/19 countdowns continue and may end the attempt.
 - Refresh never releases a seat. A seat is connected while **any** of its sockets remains open; overlapping tabs/refresh cannot falsely mark the replacement offline. Name, seat order, host and active/pending player remain unchanged on disconnect. Transport presence never skips a turn, supplies a choice or consumes a gameplay revision.
-- Explicit leave is allowed only in the lobby. Hostship transfers to the oldest remaining seat (join order), including if offline. Last leave deletes the room. No automatic host transfer/kick: an absent active-game host can stall reset/retry; reconnect that browser. This favors preserving seats over guessing abandonment.
+- Leaving, or being removed by the host, frees the seat at any time. Every mission needs all of its dealt hands, so during a game it ends the attempt and returns the rest to the lobby. A removed player may rejoin. If the host leaves, the role goes to the longest-seated connected player, or the longest-seated player if nobody is connected. Last leave deletes the room.
+- A host with no open socket for 60 seconds loses the role to the longest-seated connected player and does not get it back automatically. After a restart the 60 seconds start again.
 - Host `reset` returns to lobby and aborts even an unfinished attempt. Seats/connections remain. `start` after reset rotates Captain clockwise from the previous attempt and fully redeals; `retry` after won/lost does the same immediately. A lobby mission change applies to the next deal. If anyone joins/leaves between attempts, the prior roster is discarded and the next Captain is freshly drawn. This avoids rotating to a departed seat.
-- Mission 10/19 timers affect gameplay as described below; there is no per-seat timeout or automatic choice. Lazy cleanup runs on incoming requests: a room with **all** sockets disconnected and no room mutation for 24 hours is deleted, even if unfinished. Touching a room/presence mutation restarts its idle age; open sockets always protect it. Sessions detached by cleanup stay recoverable for a further idle period, but no game survives cleanup. Detached idle sessions are pruned after 24 hours. Empty lobbies delete immediately. Limits: 100 rooms, 1,000 capabilities, 16 KiB HTTP bodies, 1 KiB subscription messages. Restart loses all state and credentials. These are small trusted-playtest bounds, not a public service abuse defense.
+- Mission 10/19 timers affect gameplay as described below; there is no per-seat timeout or automatic choice. Lazy cleanup runs on incoming requests: a room with **all** sockets disconnected and no room mutation for 24 hours is deleted, even if unfinished. Touching a room/presence mutation restarts its idle age; open sockets always protect it. Sessions detached by cleanup stay recoverable for a further idle period, but no game survives cleanup. Detached idle sessions are pruned after 24 hours. Empty lobbies delete immediately. Limits: 100 rooms, 1,000 capabilities, 16 KiB HTTP bodies, 1 KiB subscription messages. At those limits, the longest-idle session without a room or socket, or the longest-idle lobby with nobody connected, is dropped to make space.
+
+## Persistence
+
+Memory is authoritative; `store.ts` keeps a copy in Postgres. `write-behind.ts` saves changed rooms and sessions in the background, one transaction at a time, and retries with backoff, so play continues during a database outage. SIGTERM saves everything before exit, waiting up to 10 seconds. A crash can lose the last moments of play. The database stores only hashes of seat tokens.
+
+At startup the server loads everything or exits after five attempts; it never starts empty when `DATABASE_URL` is set. Mission countdowns are shifted by the time since the room's last save, so downtime does not count. Room revisions jump by 1,000 on load because browsers ignore revisions older than the ones they have seen, which a crash could otherwise cause.
+
+Bump `gameVersion` in `store.ts` when a stored `GameState` would no longer work with new rules code: affected rooms return to the lobby. Append schema changes to `migrations`; never edit an old entry.
+
+**Run one process.** Two would hold different rooms and overwrite each other's saves.
+
+## Abuse limits
+
+Per client address (IPv6 by /64), as burst then refill: API requests 200 then 20 per second; new sessions 20 then 1 per minute; new rooms 10 then 1 per minute; joins 20 then 10 per minute. A session may hold 10 sockets. `index.ts` enables these limits; `startServer` leaves them off for tests. All responses carry a strict Content-Security-Policy, and HTTPS origins also send HSTS. Names cannot contain invisible formatting characters, but there is no profanity filter.
+
+Logs are one JSON object per line, without names, room codes, addresses or cookies.
 
 ## Mission rules, projections and authoritative clocks
 
@@ -68,7 +87,7 @@ Reset, terminal attempts, room deletion/idle cleanup and server shutdown cancel 
 
 The following serving contract originated in G2 before the UI existed; the named client files are now implemented.
 
-Client files: `src/client/index.html`, `src/client/app.ts`, `src/client/style.css`. The server serves `/` from index, `/style.css` from that directory, and builds `/app.js` from app.ts using Bun's browser bundler on demand. HTML should use `<script type="module" src="/app.js"></script>` and `<link rel="stylesheet" href="/style.css">`. `webRoot` may override the client directory in isolated tests. Only HTML/JS/CSS are served from the client root; `.ts` sources/server files are not served. On-demand bundling is intentionally small-playtest development serving, not a cache/production asset pipeline.
+Client files: `src/client/index.html`, `src/client/app.ts`, `src/client/style.css`. The server serves `/` from index, `/style.css` from that directory, and builds `/app.js` from app.ts using Bun's browser bundler on demand. HTML should use `<script type="module" src="/app.js"></script>` and `<link rel="stylesheet" href="/style.css">`. `webRoot` may override the client directory in isolated tests. Only HTML/JS/CSS are served from the client root; `.ts` sources/server files are not served. Bundling happens on every request in development and once per process with `NODE_ENV=production`.
 
 Use `/assets/...` directly for supplied visual assets from `handoff/public/assets`. Only SVG/WebP/PNG/JPEG/CSS files are allowed, confined by canonical paths; **no audio**, handoff Markdown, source files or directory listings are exposed. This task neither copies nor edits handoff assets. Use common wire backs for hidden faces, never infer/select artwork by a concealed face. Supplied font CSS is `/assets/fonts/fonts.css`. See `handoff/ASSETS.md` for visual integration; ignore its audio suggestions for this release.
 

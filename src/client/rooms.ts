@@ -7,7 +7,6 @@ export const image = (path: string, className = "") =>
   `<img class="${className}" src="/assets/${path}" alt="">`;
 export const mission = (id: number) =>
   missionCatalog.find((item) => item.id === id);
-export const roomCode = (id: string) => id.slice(0, 6).toUpperCase();
 const characters = ["cool-rabbit", "captain", "dog", "brown-rabbit", "rabbit"];
 export function avatar(room: RoomView, id: string) {
   const index = room.seats.findIndex((seat) => seat.id === id);
@@ -59,7 +58,7 @@ export function directory(rooms: LobbySummary[], registration = "", invited = fa
   const list = rooms
     .map(
       (room) => `<article class="row between">
-    <div><strong>${e(room.hostName)}’s room · ${e(roomCode(room.id))}</strong>
+    <div><strong>${e(room.hostName)}’s room · ${e(room.id)}</strong>
       <p>Mission ${room.mission} · ${e(mission(room.mission)?.title ?? "")} · ${room.seats}/5 seats</p></div>
     <button data-join="${e(room.id)}">Join room</button></article>`,
     )
@@ -74,10 +73,12 @@ export function directory(rooms: LobbySummary[], registration = "", invited = fa
           ? `<section class="panel stack"><h2>Join the team</h2><p>${invited ? "Choose a name to join the invited room." : "Choose a name to create or join a room."}</p>${registration}</section>`
           : `
       <section class="panel stack"><h2>Create room</h2>
-        <p>Invite your team and choose a mission.</p><button id="create" class="primary">Create room →</button></section>
+        <p>Invite your team and choose a mission.</p><button id="create" data-create="public" class="primary">Create public room →</button>
+        <button id="create-private" data-create="private">Create private room</button>
+        <small>Private rooms are not listed. Share the room code or invite link to let people in.</small></section>
       <section class="panel stack"><div class="row between"><h2>Join room</h2><button id="refresh">Refresh list</button></div>
         <form class="join" id="join"><input id="code" aria-label="Room code" placeholder="Room code" required maxlength="6"><button class="primary">Join</button></form>
-        ${list || "<p>No open rooms. Create one to start playing.</p>"}</section>`
+        ${list || "<p>No open public rooms. Create one, or enter a code to join a private room.</p>"}</section>`
       }
       <section class="panel stack"><h2>Explore the missions</h2>${boxes("directory")}</section>
     </div></div>`;
@@ -88,14 +89,14 @@ export function roster(room: RoomView): string {
     .map(
       (seat) => `<div class="player">${avatar(room, seat.id)}
     <strong>${e(seat.name)}${seat.id === room.seatId ? " (you)" : ""}${seat.id === room.hostId ? " · host" : ""}</strong>
-    <small class="tag ${seat.connected ? "good" : "bad"}">${seat.connected ? "online" : "offline — seat reserved"}</small></div>`,
+    <small class="tag ${seat.connected ? "good" : "bad"}">${seat.connected ? "online" : "offline — seat reserved"}</small>${room.hostId === room.seatId && seat.id !== room.seatId ? `<button type="button" data-kick="${e(seat.id)}" class="kick" title="Remove from room" aria-label="Remove ${e(seat.name)}">✕</button>` : ""}</div>`,
     )
     .join("")}</div>`;
 }
 
 export function lobby(room: RoomView): string {
   const host = room.seatId === room.hostId;
-  const code = e(roomCode(room.id));
+  const code = e(room.id);
   return `<div class="pagehead"><h1>Assemble your team</h1><span class="tag">ROOM ${code}</span></div>
     <div class="lobby-grid">
       <section class="panel stack"><div class="row between"><h2>Team</h2><span class="tag">${room.seats.length} / 5</span></div>${roster(room)}
@@ -106,6 +107,9 @@ export function lobby(room: RoomView): string {
         <button type="button" id="copy" aria-label="Copy room code" title="Copy room code"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg></button>
         <button type="button" id="copy-link" aria-label="Copy invite link" title="Copy invite link"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13.5 14 9.5m-5 1.5-2 2a3.5 3.5 0 0 0 5 5l2-2m-4-8 2-2a3.5 3.5 0 0 1 5 5l-2 2"/></svg></button></div>
         <small id="invite-status" role="status"></small></div>
+        <div class="row between"><div><strong>${room.visibility === "private" ? "Private room" : "Public room"}</strong>
+          <p>${room.visibility === "private" ? "Not listed. Only people with the code or link can join." : "Listed in the room browser. Anyone can join."}</p></div>
+          ${host ? `<button type="button" id="visibility" data-visibility="${room.visibility === "private" ? "public" : "private"}">Make ${room.visibility === "private" ? "public" : "private"}</button>` : ""}</div>
         ${host ? `<button class="primary" id="start" ${room.seats.length < 2 ? "disabled" : ""}>Start mission →</button>` : "<p>Waiting for the host to start.</p>"}
         <button id="leave">Leave room</button></section></div>`;
 }

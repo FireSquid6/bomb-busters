@@ -7,7 +7,7 @@ import { board, directory, lobby } from "./view";
 
 function fixture(): RoomView {
   const state = createGame({ mission: 8, playerIds: ["a","b"], seed: 13, captainId: "a" });
-  return { id: "room", hostId: "a", seatId: "a", mission: 8, revision: 1, attempt: 1, seats: [{id:"a",name:"Ada <script>",connected:true},{id:"b",name:"Bee",connected:false}], game: projectView(state,"a")! };
+  return { id: "room", hostId: "a", visibility: "public", seatId: "a", mission: 8, revision: 1, attempt: 1, seats: [{id:"a",name:"Ada <script>",connected:true},{id:"b",name:"Bee",connected:false}], game: projectView(state,"a")! };
 }
 function playing(): GameView { return { ...fixture().game!,phase:"playing" }; }
 
@@ -117,11 +117,15 @@ describe("visible UI states and projection-only rendering",() => {
     expect(lobby(room)).toContain("Start mission");
     expect(lobby(room)).toContain('data-mission="19"');
     expect(lobby({...room,seatId:"b"})).not.toContain('data-mission=');
-    expect(lobby({...room,id:"bB42qWlonger"})).toContain('class="roomcode">BB42QW<');
+    expect(lobby({...room,id:"BB42QW"})).toContain('class="roomcode">BB42QW<');
     expect(lobby(room)).toContain("offline — seat reserved");
     expect(lobby(room)).toContain("Ada &lt;script&gt;");
     expect(lobby({...room,seatId:"b"})).not.toContain('id="start"');
-    expect(directory([])).toContain("No open rooms");
+    expect(directory([])).toContain("No open public rooms");
+    expect(directory([])).toContain('data-create="private"');
+    expect(lobby(room)).toContain('data-visibility="private"');
+    expect(lobby({...room,visibility:"private"})).toContain('data-visibility="public"');
+    expect(lobby({...room,seatId:"b"})).not.toContain('data-visibility=');
     expect(directory([{id:"r",hostName:"Bee",mission:1,seats:2,capacity:5}])).toContain('data-join="r"');
     expect(escape('"<&')).toBe("&quot;&lt;&amp;");
   });

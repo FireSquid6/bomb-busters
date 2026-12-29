@@ -199,14 +199,15 @@ export function board(room: RoomView, draft: Draft): string {
   const atHand = initialFakeClues(game);
   const actions = finished ? "" : controls(room,draft);
   const reset = room.hostId === room.seatId ? `<button id="reset">Return everyone to lobby</button>` : "";
+  const leave = `<button id="leave">Leave room</button>`;
   const debrief = `<section class="result ${game.phase}" role="status"><div class="stack">
     <h1>${game.phase === "won" ? "Mission cleared!" : "Attempt ended"}</h1>
     <p>${outcome}</p>${game.missionRules?.clearNote ? `<p>${e(game.missionRules.clearNote)}</p>` : ""}
-    <div class="row">${room.hostId === room.seatId ? `<button class="primary" id="retry">Retry · rotate Captain & redeal</button>${reset}` : "<p>Waiting for host to retry or return to lobby.</p>"}</div>
+    <div class="row">${room.hostId === room.seatId ? `<button class="primary" id="retry">Retry · rotate Captain & redeal</button>${reset}` : "<p>Waiting for host to retry or return to lobby.</p>"}${leave}</div>
     </div>${image(`illustrations/${game.phase === "won" ? "victory" : "defeat"}.webp`)}</section>`;
   return `${clock}<section class="table-header pagehead" data-game-revision="${game.revision}">
       <div><h2>${e(mission(game.mission)?.title ?? "")}</h2><p>Mission ${game.mission} · Attempt ${room.attempt}</p></div>
-      ${finished ? "" : reset}</section>
+      ${finished ? "" : `<div class="row">${reset}${leave}</div>`}</section>
     <details id="briefing" class="paper" ${room.seats.some(seat => !seat.connected) ? "open" : ""}>
       <summary>Mission briefing · ${room.seats.filter(seat => seat.connected).length}/${room.seats.length} online</summary>
       <p>${e(mission(game.mission)?.extraRules ?? "")}</p>${roster(room)}</details>

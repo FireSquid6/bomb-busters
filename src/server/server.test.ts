@@ -39,7 +39,7 @@ class Browser {
 async function pair(server = setup()) {
   const host = new Browser(server), guest = new Browser(server);
   await host.register("Captain"); await guest.register("Guest");
-  expect((await host.request("/api/rooms", {})).status).toBe(201);
+  expect((await host.request("/api/rooms", { visibility: "public" })).status).toBe(201);
   const room = await host.room();
   expect((await guest.request(`/api/rooms/${room.id}/join`, {})).status).toBe(200);
   return { server, host, guest };
@@ -58,7 +58,7 @@ function subscription(browser: Browser) {
     async next(predicate: (room: RoomView) => boolean = () => true): Promise<RoomView> {
       for (;;) {
         const event = queue.shift();
-        if (event) { if (predicate(event.room)) return event.room; }
+        if (event) { if (event.type === "room" && predicate(event.room)) return event.room; }
         else await new Promise<void>(resolve => { notify = resolve; });
       }
     },
@@ -264,7 +264,7 @@ describe("authoritative timers", () => {
     expect((await host.state()).room).toBeNull();
     expect(clock.pending).toHaveLength(0);
     oldJob.callback();
-    await host.request("/api/rooms", {});
+    await host.request("/api/rooms", { visibility: "public" });
     const room = await host.room();
     await guest.request(`/api/rooms/${room.id}/join`, {});
     await startTimed(host, guest);
@@ -295,7 +295,6 @@ describe("authoritative multiplayer", () => {
     expect((await guest.action({ type: "start" })).status).toBe(200);
     expect((await guest.room()).game!.players.length).toBe(4);
     expect((await sixth.request(`/api/rooms/${room.id}/join`, {})).status).toBe(409);
-    expect((await guest.action({ type: "leave" })).status).toBe(409);
   });
 
   test("validation, unauthorized writes, and stale revisions and attempts", async () => {
@@ -316,7 +315,7 @@ describe("authoritative multiplayer", () => {
     const current = await host.room();
     expect(current.attempt).toBe(2);
     expect((await host.action({ type: "command", command: { type: "revealRed" } }, { ...current, attempt: 1 })).status).toBe(409);
-    expect((await host.request("/api/rooms", {}, { Origin: "https://elsewhere.invalid" })).status).toBe(403);
+    expect((await host.request("/api/rooms", { visibility: "public" }, { Origin: "https://elsewhere.invalid" })).status).toBe(403);
     expect((await new Browser(server).request("/api/session")).status).toBe(401);
     expect((await host.request("/api/session", { name: "  " })).status).toBe(400);
     expect((await host.request("/api/session", { name: "ok", extra: true })).status).toBe(400);
@@ -392,15 +391,15 @@ describe("authoritative multiplayer", () => {
   test("single-seat start forbidden, explicit leave deletes empty room, idle cleanup preserves online rooms", async () => {
     let clock = 0;
     const server = setup({ now: () => clock, idleMs: 100 });
-    const host = new Browser(server); await host.register("Only"); await host.request("/api/rooms", {});
+    const host = new Browser(server); await host.register("Only"); await host.request("/api/rooms", { visibility: "public" });
     expect((await host.action({ type: "start" })).status).toBe(409);
     await host.action({ type: "leave" });
     expect(await (await host.request("/api/rooms")).json()).toEqual([]);
-    await host.request("/api/rooms", {});
+    await host.request("/api/rooms", { visibility: "public" });
     const stream = subscription(host); await stream.next();
     clock = 1000;
     expect((await host.room()).seats.length).toBe(1);
-    const offline = new Browser(server); await offline.register("Offline"); await offline.request("/api/rooms", {});
+    const offline = new Browser(server); await offline.register("Offline"); await offline.request("/api/rooms", { visibility: "public" });
     const expiredId = (await offline.room()).id;
     clock = 2000;
     expect((await offline.state()).room).toBeNull();
@@ -409,10 +408,48 @@ describe("authoritative multiplayer", () => {
     expect(directory.some(room => room.id === expiredId)).toBe(false);
   });
 
-  test("allows opening invite links from another site without allowing cross-site API requests", async () => {
+  test("private rooms are unlisted but joinable by code; only the host changes visibility in the lobby", async () => {
+    const server = setup();
+    const host = new Browser(server), guest = new Browser(server);
+    await host.register("Host"); await guest.register("Guest");
+    const listed = async () => (await (await guest.request("/api/rooms")).json() as { id: string }[]).map(room => room.id);
+    for (const body of [{}, { visibility: "secret" }, { visibility: "private", extra: 1 }]) expect((await host.request("/api/rooms", body)).status).toBe(400);
+    expect((await host.request("/api/rooms", { visibility: "private" })).status).toBe(201);
+    const room = await host.room();
+    expect(room.id).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+    expect(room.visibility).toBe("private");
+    expect(await listed()).toEqual([]);
+    expect((await guest.request(`/api/rooms/${room.id.toLowerCase()}/join`, {})).status).toBe(200);
+    expect((await guest.action({ type: "visibility", visibility: "public" })).status).toBe(409);
+    expect((await host.action({ type: "visibility", visibility: "secret" })).status).toBe(400);
+    expect((await host.action({ type: "visibility", visibility: "public" })).status).toBe(200);
+    expect((await guest.room()).visibility).toBe("public");
+    expect(await listed()).toEqual([room.id]);
+    expect((await host.action({ type: "visibility", visibility: "private" })).status).toBe(200);
+    expect(await listed()).toEqual([]);
+    expect((await host.action({ type: "start" })).status).toBe(200);
+    expect((await host.action({ type: "visibility", visibility: "public" })).status).toBe(409);
+  });
+
+  test("behind a TLS proxy, checks the public origin and marks cookies Secure", async () => {
+    const browser = new Browser(setup({ publicOrigin: "https://play.example.com" }));
+    const accepted = await browser.request("/api/session", { name: "Ada" }, { Origin: "https://play.example.com" });
+    expect(accepted.status).toBe(200);
+    expect(accepted.headers.get("set-cookie")).toContain("; Secure");
+    expect((await browser.request("/api/session", { name: "Ada" }, { Origin: browser.server.url.origin })).status).toBe(403);
+  });
+
+  test("health check and client bundle revalidation", async () => {
+    const server = setup({ cacheClient: true });
+    expect((await fetch(new URL("/healthz", server.url))).status).toBe(200);
+    const etag = (await fetch(new URL("/app.js", server.url))).headers.get("etag")!;
+    for (const value of [etag, `W/${etag}`]) expect((await fetch(new URL("/app.js", server.url), { headers: { "If-None-Match": value } })).status).toBe(304);
+  });
+
+  test("allows opening the page from another site without allowing cross-site API requests", async () => {
     const server = setup();
     const headers = { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": "document" };
-    expect((await fetch(new URL("/?room=example", server.url), { headers })).status).toBe(200);
+    for (const path of ["/", "/?room=example"]) expect((await fetch(new URL(path, server.url), { headers })).status).toBe(200);
     expect((await fetch(new URL("/?room=example", server.url), { headers: { ...headers, "sec-fetch-dest": "iframe" } })).status).toBe(403);
     expect((await fetch(new URL("/api/rooms?room=example", server.url), { headers })).status).toBe(403);
   });

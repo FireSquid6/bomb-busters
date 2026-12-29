@@ -211,3 +211,6 @@ span.avatar { display: grid; place-items: center; font-size: 22px; border-style:
   .score-table { font-size: 13px; }
   .score-table th, .score-table td { padding: 4px; }
 }
+footer { padding: 16px; text-align: center; font-size: .85rem; }
+.document { max-width: 42rem; margin: 0 auto; padding: 24px 16px; }
+.kick { padding: 4px 9px; flex: none; }

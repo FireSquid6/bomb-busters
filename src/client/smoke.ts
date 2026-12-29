@@ -106,7 +106,7 @@ export async function smoke(endpoint = "http://127.0.0.1:19338", origin = "http:
     await host.send("Page.bringToFront");
     await host.click("#copy");
     await host.wait("document.querySelector('#invite-status').textContent === 'Room code copied.'");
-    assert(await host.evaluate("navigator.clipboard.readText()") === roomId.slice(0, 6).toUpperCase(), "Copy code did not copy the displayed room code");
+    assert(await host.evaluate("navigator.clipboard.readText()") === roomId, "Copy code did not copy the displayed room code");
     await host.click("#copy-link");
     await host.wait("document.querySelector('#invite-status').textContent === 'Invite link copied.'");
     const invite = await host.evaluate("navigator.clipboard.readText()");

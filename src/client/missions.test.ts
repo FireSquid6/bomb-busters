@@ -22,7 +22,7 @@ function fixture(mission: number, missionRules: GameView["missionRules"] = {}): 
       ]},
     ], markers:[], equipment:[], missionRules: {revealAction:"revealRed",...missionRules}, failures:0, failureLimit:2, validations:[], relations:[], history:[], pending:null, stabilizer:false, outcome:null,
   };
-  return { id:"room",hostId:"a",seatId:"a",mission,revision:1,attempt:1,seats:[{id:"a",name:"Ada",connected:true},{id:"b",name:"Bee <b>",connected:true}],game };
+  return { id:"room",hostId:"a",visibility:"public",seatId:"a",mission,revision:1,attempt:1,seats:[{id:"a",name:"Ada",connected:true},{id:"b",name:"Bee <b>",connected:true}],game };
 }
 const render = (room: RoomView) => board(room,freshDraft(room.game));
 
